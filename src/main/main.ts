@@ -8,36 +8,9 @@ import { startProtocolServer, stopProtocolServer } from './protocol-server';
 
 let mainWindow: any = null;
 
-// Derive a deterministic pepper from machine fingerprint — never stored on disk
-function derivePepper(): Buffer {
-  const parts = [
-    require('os').hostname(),
-    require('os').userInfo().username,
-    require('os').cpus()[0]?.model || 'unknown-cpu',
-    require('os').platform(),
-    require('os').arch(),
-    require('os').release(),
-  ];
-  // Add MAC addresses
-  const nets = require('os').networkInterfaces();
-  const macs: string[] = [];
-  for (const name in nets) {
-    for (const iface of nets[name] || []) {
-      if (!iface.internal && iface.mac && iface.mac !== '00:00:00:00:00:00') {
-        macs.push(iface.mac);
-      }
-    }
-  }
-  macs.sort();
-  parts.push(macs.join(','));
-
-  const fingerprint = parts.join('::musikey-pepper::');
-  return nodeCrypto.createHash('sha256').update(fingerprint).digest();
-}
-
-// Mix pepper into passphrase: HMAC-SHA256(pepper, passphrase) → peppered input for KDF
+// Mix the device pepper into the passphrase: HMAC-SHA256(pepper, passphrase) → input for KDF
 function pepperPassphrase(passphrase: string): Buffer {
-  const pepper = derivePepper();
+  const pepper = store.deriveDeviceKey('passphrase-pepper');
   return nodeCrypto.createHmac('sha256', pepper).update(passphrase).digest();
 }
 
@@ -129,7 +102,11 @@ ipcMain.handle('store:listUsers', () => store.listUsers());
 ipcMain.handle('store:deleteCredential', (_e: any, userId: unknown) => store.deleteCredential(assertString(userId, 'userId')));
 ipcMain.handle('store:listByRpId', (_e: any, rpId: unknown) => store.listCredentialsByRpId(assertString(rpId, 'rpId')));
 ipcMain.handle('store:exportCredential', (_e: any, userId: unknown) => store.exportCredential(assertString(userId, 'userId')));
-ipcMain.handle('store:importCredential', (_e: any, json: unknown) => store.importCredential(assertString(json, 'json')));
+// Credential files are longer than assertString allows; importCredential enforces its own 1 MB limit
+ipcMain.handle('store:importCredential', (_e: any, json: unknown) => {
+  if (typeof json !== 'string' || json.length === 0) throw new Error('Invalid json');
+  return store.importCredential(json);
+});
 ipcMain.handle('store:getServices', (_e: any, userId: unknown) => store.getServicesByUserId(assertString(userId, 'userId')));
 ipcMain.handle('store:saveService', (_e: any, userId: unknown, service: unknown) => store.saveServiceRegistration(assertString(userId, 'userId'), assertObject(service, 'service')));
 ipcMain.handle('store:removeService', (_e: any, userId: unknown, serviceId: unknown) => store.removeServiceRegistration(assertString(userId, 'userId'), assertString(serviceId, 'serviceId')));

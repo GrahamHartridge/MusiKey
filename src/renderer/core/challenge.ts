@@ -21,11 +21,11 @@ const questionGenerators: QuestionGenerator[] = [
     const first = fragment[0].note;
     const last = fragment[fragment.length - 1].note;
     const diff = last - first;
-    const correct = diff > 2 ? 'Ascending' : diff < -2 ? 'Descending' : 'Steady';
+    const correct = diff > 2 ? 'Up' : diff < -2 ? 'Down' : 'About the same';
     return {
-      question: 'What is the overall direction of this passage?',
+      question: 'Overall, do the notes go up or down?',
       correct,
-      options: ['Ascending', 'Descending', 'Steady'],
+      options: ['Up', 'Down', 'About the same'],
     };
   },
 
@@ -34,11 +34,11 @@ const questionGenerators: QuestionGenerator[] = [
     if (fragment.length < 3) return null;
     const notes = fragment.map(e => e.note);
     const range = Math.max(...notes) - Math.min(...notes);
-    const correct = range > 12 ? 'Wide (>octave)' : range > 5 ? 'Medium' : 'Narrow';
+    const correct = range > 12 ? 'Far apart (more than an octave)' : range > 5 ? 'Somewhere in between' : 'Close together';
     return {
-      question: 'What is the pitch range of this passage?',
+      question: 'How far apart are the lowest and highest notes?',
       correct,
-      options: ['Narrow', 'Medium', 'Wide (>octave)'],
+      options: ['Close together', 'Somewhere in between', 'Far apart (more than an octave)'],
     };
   },
 
@@ -46,11 +46,11 @@ const questionGenerators: QuestionGenerator[] = [
   (fragment) => {
     if (fragment.length < 3) return null;
     const avgDuration = fragment.reduce((s, e) => s + e.duration, 0) / fragment.length;
-    const correct = avgDuration < 200 ? 'Fast' : avgDuration < 400 ? 'Moderate' : 'Slow';
+    const correct = avgDuration < 200 ? 'Fast' : avgDuration < 400 ? 'Medium' : 'Slow';
     return {
-      question: 'What is the tempo of this passage?',
+      question: 'How fast are the notes?',
       correct,
-      options: ['Fast', 'Moderate', 'Slow'],
+      options: ['Fast', 'Medium', 'Slow'],
     };
   },
 
@@ -58,11 +58,11 @@ const questionGenerators: QuestionGenerator[] = [
   (fragment) => {
     if (fragment.length < 3) return null;
     const avgVelocity = fragment.reduce((s, e) => s + e.velocity, 0) / fragment.length;
-    const correct = avgVelocity > 90 ? 'Loud (forte)' : avgVelocity > 50 ? 'Medium (mezzo)' : 'Soft (piano)';
+    const correct = avgVelocity > 90 ? 'Loud' : avgVelocity > 50 ? 'Medium' : 'Soft';
     return {
-      question: 'What is the dynamic level of this passage?',
+      question: 'How loud are the notes?',
       correct,
-      options: ['Soft (piano)', 'Medium (mezzo)', 'Loud (forte)'],
+      options: ['Soft', 'Medium', 'Loud'],
     };
   },
 ];

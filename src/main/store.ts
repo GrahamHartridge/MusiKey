@@ -1,107 +1,51 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import * as os from 'os';
 import * as nodeCrypto from 'crypto';
 import { app } from 'electron';
 
-let storePath: string;
-let saltPath: string;
-let keyPartPath: string;
-let machineKey: Buffer | null = null;
+const SECRET_BYTES = 32;
+let deviceSecret: Buffer | null = null;
 
 function getStorePath(): string {
-  if (!storePath) {
-    storePath = path.join(app.getPath('userData'), 'credentials.enc');
-  }
-  return storePath;
+  return path.join(app.getPath('userData'), 'credentials.enc');
 }
 
-function getSaltPath(): string {
-  if (!saltPath) {
-    saltPath = path.join(app.getPath('userData'), 'store-salt');
-  }
-  return saltPath;
+function getSecretPath(): string {
+  return path.join(app.getPath('userData'), 'device-secret');
 }
 
-function getKeyPartPath(): string {
-  if (!keyPartPath) {
-    keyPartPath = path.join(app.getPath('userData'), 'store-keypart');
-  }
-  return keyPartPath;
+function isMissing(err: any): boolean {
+  return err?.code === 'ENOENT';
 }
 
-// Collect deep machine fingerprint: hostname, username, path, CPU model, OS release, MAC addresses
-function getMachineFingerprint(): string {
-  const parts = [
-    os.hostname(),
-    os.userInfo().username,
-    app.getPath('userData'),
-    os.cpus()[0]?.model || 'unknown-cpu',
-    os.release(),
-    os.platform(),
-    os.arch(),
-  ];
-
-  // Add all non-internal MAC addresses for hardware binding
-  const nets = os.networkInterfaces();
-  const macs: string[] = [];
-  for (const name in nets) {
-    for (const iface of nets[name] || []) {
-      if (!iface.internal && iface.mac && iface.mac !== '00:00:00:00:00:00') {
-        macs.push(iface.mac);
-      }
-    }
+/**
+ * Random secret created once per installation. Keys are tied to this file rather than to
+ * hardware or OS details, which change with kernel updates and new network adapters.
+ */
+function getDeviceSecret(): Buffer {
+  if (deviceSecret) return deviceSecret;
+  let secret: Buffer;
+  try {
+    secret = fs.readFileSync(getSecretPath());
+  } catch (err) {
+    // Only a missing file may be created. Replacing one we failed to read would lose every key.
+    if (!isMissing(err)) throw err;
+    secret = nodeCrypto.randomBytes(SECRET_BYTES);
+    fs.mkdirSync(path.dirname(getSecretPath()), { recursive: true });
+    fs.writeFileSync(getSecretPath(), secret, { mode: 0o600, flag: 'wx', flush: true });
   }
-  macs.sort();
-  parts.push(macs.join(','));
-
-  return parts.join('::');
+  if (secret.length !== SECRET_BYTES) throw new Error('Device secret is damaged');
+  deviceSecret = secret;
+  return secret;
 }
 
-// Key splitting: final key = HMAC(scrypt(fingerprint, salt), keyPart)
-// keyPart is a random 32-byte value stored separately — both files needed
+/** Separate 32-byte key for each purpose, all derived from the device secret. */
+export function deriveDeviceKey(purpose: 'store' | 'passphrase-pepper'): Buffer {
+  return nodeCrypto.createHmac('sha256', getDeviceSecret()).update(`musikey:${purpose}`).digest();
+}
+
 function getMachineKey(): Buffer {
-  if (machineKey) return machineKey;
-
-  const fingerprint = getMachineFingerprint();
-  const dir = path.dirname(getSaltPath());
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-
-  // Salt
-  let salt: Buffer;
-  try {
-    salt = fs.readFileSync(getSaltPath());
-  } catch {
-    salt = nodeCrypto.randomBytes(32);
-    fs.writeFileSync(getSaltPath(), salt);
-  }
-
-  // Key part (second factor for key splitting)
-  let keyPart: Buffer;
-  try {
-    keyPart = fs.readFileSync(getKeyPartPath());
-  } catch {
-    keyPart = nodeCrypto.randomBytes(32);
-    fs.writeFileSync(getKeyPartPath(), keyPart);
-  }
-
-  // Derive base key from fingerprint via scrypt (memory-hard)
-  const baseKey = nodeCrypto.scryptSync(fingerprint, salt, 32, {
-    N: 65536, // 2^16
-    r: 8,
-    p: 1,
-    maxmem: 128 * 1024 * 1024,
-  });
-
-  // Split: combine base key with random key part via HMAC
-  machineKey = nodeCrypto.createHmac('sha256', baseKey).update(keyPart).digest() as Buffer;
-
-  // Zero intermediates
-  baseKey.fill(0);
-
-  return machineKey;
+  return deriveDeviceKey('store');
 }
 
 function encryptStore(plaintext: string): Buffer {
@@ -146,33 +90,47 @@ interface CredentialStore {
 }
 
 function readStore(): CredentialStore {
+  let raw: Buffer;
   try {
-    const raw = fs.readFileSync(getStorePath());
-    const json = decryptStore(raw);
-    return JSON.parse(json);
+    raw = fs.readFileSync(getStorePath());
+  } catch (err) {
+    if (!isMissing(err)) throw err;
+    return readLegacyStore();
+  }
+
+  const key = getMachineKey(); // fails here, before the file is touched, if the secret is unusable
+  key.fill(0);
+  try {
+    return JSON.parse(decryptStore(raw));
   } catch {
-    // Try reading legacy unencrypted store
-    try {
-      const legacyPath = path.join(app.getPath('userData'), 'credentials.json');
-      const data = fs.readFileSync(legacyPath, 'utf-8');
-      const store = JSON.parse(data);
-      writeStore(store);
-      fs.unlinkSync(legacyPath);
-      return store;
-    } catch {
-      return { version: 3, credentials: {} };
-    }
+    // Keep a file we can't open, so saving a new key never overwrites it
+    const kept = `${getStorePath()}.unreadable-${Date.now()}`;
+    fs.renameSync(getStorePath(), kept);
+    console.warn(`Saved keys could not be opened. The file was kept at ${kept}`);
+    return { version: 3, credentials: {} };
+  }
+}
+
+// Legacy unencrypted store
+function readLegacyStore(): CredentialStore {
+  try {
+    const legacyPath = path.join(app.getPath('userData'), 'credentials.json');
+    const store = JSON.parse(fs.readFileSync(legacyPath, 'utf-8'));
+    writeStore(store);
+    fs.unlinkSync(legacyPath);
+    return store;
+  } catch {
+    return { version: 3, credentials: {} };
   }
 }
 
 function writeStore(store: CredentialStore): void {
-  const dir = path.dirname(getStorePath());
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
+  fs.mkdirSync(path.dirname(getStorePath()), { recursive: true });
   store.version = 3;
-  const encrypted = encryptStore(JSON.stringify(store));
-  fs.writeFileSync(getStorePath(), encrypted);
+  // Write a complete copy first, so a crash part-way can't damage the saved keys
+  const temporary = `${getStorePath()}.tmp`;
+  fs.writeFileSync(temporary, encryptStore(JSON.stringify(store)), { mode: 0o600, flush: true });
+  fs.renameSync(temporary, getStorePath());
 }
 
 // Secure wipe: overwrite credential data with random bytes before deleting
