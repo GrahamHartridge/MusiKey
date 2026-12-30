@@ -9,329 +9,313 @@
 </head>
 <body>
   <header>
-    <div class="logo">&#9835; MUSIKEY</div>
-    <div class="subtitle">Musical Entropy Authentication</div>
-    <button id="helpBtn" class="help-btn" title="Help">?</button>
+    <div>
+      <h1 class="logo">&#9835; MusiKey</h1>
+      <div class="subtitle">A song only you can unlock</div>
+    </div>
+    <button id="helpBtn" class="btn btn-quiet">Help</button>
   </header>
 
+  <nav class="tabs" role="tablist" aria-label="MusiKey">
+    <button id="tabSignin" class="tab" role="tab" aria-controls="panelSignin">Sign in</button>
+    <button id="tabCreate" class="tab" role="tab" aria-controls="panelCreate">Create a key</button>
+  </nav>
+
   <main>
-    <section class="controls">
-      <div class="input-group">
-        <label for="userList">User</label>
-        <div class="input-row">
+    <!-- Sign in -->
+    <section id="panelSignin" class="panel" role="tabpanel" aria-labelledby="tabSignin" hidden>
+      <div id="noKeys" class="empty" hidden>
+        <p>You don't have any keys on this computer yet.</p>
+        <button id="goCreateBtn" class="btn btn-primary">Create your first key</button>
+      </div>
+      <form id="signinForm" class="form">
+        <div class="field">
+          <label for="userList">Your key</label>
           <select id="userList"></select>
-          <input type="text" id="username" placeholder="New username">
         </div>
-      </div>
-
-      <div class="input-group">
-        <label for="passphrase">Passphrase <span class="info-icon" data-tooltip="Minimum 12 characters with 3+ categories (uppercase, lowercase, digits, symbols). Needs 50+ bits of effective entropy.">&#9432;</span></label>
-        <input type="password" id="passphrase" placeholder="Enter passphrase (12+ chars)">
-        <div class="strength-meter">
-          <div class="strength-bar" id="strengthBar"></div>
+        <div class="field">
+          <label for="signinPass">Passphrase</label>
+          <div class="with-button">
+            <input type="password" id="signinPass" autocomplete="off">
+            <button type="button" class="btn btn-quiet" data-reveal="signinPass">Show</button>
+          </div>
         </div>
-        <span class="strength-label" id="strengthLabel"></span>
-      </div>
+        <button id="authBtn" type="submit" class="btn btn-primary btn-big">Sign in</button>
+      </form>
+    </section>
 
-      <div class="input-row settings">
-        <div class="input-group small">
-          <label for="scale">Scale <span class="info-icon" data-tooltip="Musical scale for your composition. Pentatonic and Blues scales produce more melodic results.">&#9432;</span></label>
-          <select id="scale"></select>
+    <!-- Create -->
+    <section id="panelCreate" class="panel" role="tabpanel" aria-labelledby="tabCreate" hidden>
+      <form id="createForm" class="form">
+        <p class="lead">Choose a name and a passphrase. MusiKey writes a one-of-a-kind song and locks it with your passphrase.</p>
+        <div class="field">
+          <label for="username">Name for this key</label>
+          <input type="text" id="username" maxlength="64" placeholder="For example, your first name" autocomplete="off">
         </div>
-        <div class="input-group small">
-          <label for="songLength">Length: <span class="info-icon" data-tooltip="Number of musical events. Longer songs have higher entropy but take longer to process.">&#9432;</span> <span id="lengthLabel">64</span></label>
-          <input type="range" id="songLength" min="32" max="256" value="64" step="8">
+        <div class="field">
+          <label for="passphrase">Passphrase</label>
+          <div class="with-button">
+            <input type="password" id="passphrase" autocomplete="off" aria-describedby="passRules">
+            <button type="button" class="btn btn-quiet" data-reveal="passphrase passphrase2">Show</button>
+          </div>
+          <ul id="passRules" class="rules">
+            <li id="ruleLength">At least 12 characters</li>
+            <li id="ruleMix">At least 3 of these: capital letters, small letters, numbers, symbols</li>
+          </ul>
         </div>
-      </div>
-
-      <div class="midi-controls" id="midiControls" style="display:none;">
-        <div class="input-group small">
-          <label for="midiDevice">MIDI Device</label>
-          <select id="midiDevice"><option value="">No devices found</option></select>
+        <div class="field">
+          <label for="passphrase2">Type it again</label>
+          <input type="password" id="passphrase2" autocomplete="off">
+          <ul class="rules"><li id="ruleMatch">Both passphrases match</li></ul>
         </div>
-        <div class="midi-record-row">
-          <button id="midiRecordBtn" class="btn btn-accent btn-small">Record</button>
-          <span class="midi-note-count" id="midiNoteCount">0 notes</span>
-          <span class="midi-recording-dot" id="midiRecDot" style="display:none;"></span>
+
+        <details class="more">
+          <summary>More options</summary>
+          <div class="more-body">
+            <div class="two-col" id="songOptions">
+              <div class="field">
+                <label for="scale">Song style</label>
+                <select id="scale"></select>
+              </div>
+              <div class="field">
+                <label for="songLength">Song length</label>
+                <select id="songLength">
+                  <option value="32">Short</option>
+                  <option value="64" selected>Medium</option>
+                  <option value="96">Long</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="authLevel">Security level</label>
+              <select id="authLevel">
+                <option value="1">Basic: passphrase only</option>
+                <option value="2" selected>Standard: also checks the song (recommended)</option>
+                <option value="3">High: also asks you to recognise your key's picture</option>
+              </select>
+            </div>
+            <fieldset class="field">
+              <legend>Extra steps when signing in</legend>
+              <label class="check"><input type="checkbox" id="mfaChallengeResponse"> <span>Ask me a question about my song</span></label>
+              <label class="check"><input type="checkbox" id="mfaTotp"> <span>Ask for a 6-digit code
+                <small class="warn-text">Codes only appear while MusiKey stays open. If you close it, you won't be able to sign in to this key again.</small></span></label>
+            </fieldset>
+            <button type="button" id="midiBtn" class="btn btn-quiet" aria-pressed="false">Play my own melody on a MIDI keyboard</button>
+          </div>
+        </details>
+
+        <div id="midiControls" class="midi" hidden>
+          <div class="field">
+            <label for="midiDevice">MIDI keyboard</label>
+            <select id="midiDevice"></select>
+          </div>
+          <div class="row">
+            <button type="button" id="midiRecordBtn" class="btn btn-primary">Start recording</button>
+            <span id="midiNoteCount" class="hint">Play at least 32 notes</span>
+          </div>
         </div>
-      </div>
 
-      <div class="button-row">
-        <button id="enrollBtn" class="btn btn-primary">Enroll</button>
-        <button id="authBtn" class="btn btn-accent">Authenticate</button>
-        <button id="playBtn" class="btn btn-secondary">Play</button>
-        <button id="midiBtn" class="btn btn-secondary">MIDI</button>
-      </div>
+        <p class="note"><strong>Remember your passphrase.</strong> It can't be reset or recovered.</p>
+        <button id="enrollBtn" type="submit" class="btn btn-primary btn-big">Create my key</button>
+      </form>
     </section>
 
-    <section class="status-bar">
-      <div id="status" class="status-text">Ready</div>
-      <div class="status-info">
-        <span>Entropy: <span class="info-icon" data-tooltip="Bits of randomness in your composition. Higher is more secure. Minimum 40 bits required.">&#9432;</span> <span id="entropy">-</span> bits</span>
-        <span>Attempts: <span class="info-icon" data-tooltip="Failed authentication attempts. After 5 failures, the credential self-destructs permanently.">&#9432;</span> <span id="attempts">-</span></span>
+    <div id="status" class="status" role="status" aria-live="polite" hidden></div>
+
+    <!-- Song, shown once a key is open -->
+    <section id="songCard" class="card" hidden>
+      <div class="card-head">
+        <h2 id="songTitle">Your song</h2>
+        <button id="playBtn" class="btn btn-accent">Play</button>
       </div>
-    </section>
-
-    <section class="analysis-panel" id="analysis"></section>
-
-    <section class="visualizer-container">
-      <canvas id="visualizer" width="660" height="80"></canvas>
-    </section>
-
-    <section class="piano-container">
-      <canvas id="piano" width="660" height="70"></canvas>
-    </section>
-
-    <section class="fingerprint-section" id="fingerprintSection" style="display:none;">
-      <div class="fingerprint-header">
-        <span class="fingerprint-title">Song Fingerprint <span class="info-icon" data-tooltip="A unique visual hash of your composition. Compare during High-security auth to verify credential integrity.">&#9432;</span></span>
-        <span class="fingerprint-label" id="fingerprintLabel"></span>
-      </div>
-      <canvas id="fingerprint" width="108" height="108"></canvas>
-    </section>
-
-    <section class="mfa-section" id="mfaSection" style="display:none;">
-      <div class="mfa-header">Multi-Factor Authentication <span class="info-icon" data-tooltip="Add extra verification layers. Challenge-Response asks musical questions. TOTP generates time-based 6-digit codes.">&#9432;</span></div>
-      <div class="mfa-options">
-        <label class="mfa-option">
-          <input type="checkbox" id="mfaChallengeResponse"> Challenge-Response
-        </label>
-        <label class="mfa-option">
-          <input type="checkbox" id="mfaTotp"> TOTP Code
-        </label>
-      </div>
-      <div class="totp-display" id="totpDisplay" style="display:none;">
-        <span class="totp-code" id="totpCode">------</span>
-        <div class="totp-timer">
-          <div class="totp-timer-bar" id="totpTimerBar"></div>
+      <div class="song-body">
+        <div class="song-visuals">
+          <canvas id="visualizer" width="532" height="64" aria-hidden="true"></canvas>
+          <canvas id="piano" width="532" height="70" aria-hidden="true"></canvas>
         </div>
-        <span class="totp-countdown" id="totpCountdown">30s</span>
+        <figure class="picture">
+          <canvas id="fingerprint" width="108" height="108" role="img" aria-label="Picture made from your song"></canvas>
+          <figcaption>Your key's picture</figcaption>
+        </figure>
       </div>
+      <details class="more">
+        <summary>Technical details</summary>
+        <div class="more-body tech" id="techDetails"></div>
+      </details>
     </section>
 
-    <section class="auth-level-section">
-      <div class="input-group small">
-        <label for="authLevel">Security Level <span class="info-icon" data-tooltip="Controls verification depth. Basic: passphrase only. Standard: adds musicality check. High: adds visual fingerprint confirmation.">&#9432;</span></label>
-        <select id="authLevel">
-          <option value="1">Basic (decrypt only)</option>
-          <option value="2" selected>Standard (+ musicality)</option>
-          <option value="3">High (+ fingerprint confirm)</option>
-        </select>
-      </div>
+    <section id="totpDisplay" class="card totp" hidden>
+      <span>Sign-in code for <strong id="totpName"></strong></span>
+      <span class="totp-code" id="totpCode">------</span>
+      <span class="hint">New code in <span id="totpCountdown">30s</span></span>
     </section>
 
-    <section class="services-section" id="servicesSection" style="display:none;">
-      <div class="services-header">
-        <span class="services-title">Services</span>
-        <span class="service-badge" id="serviceBadge">0</span>
-        <button id="addServiceBtn" class="btn btn-small" style="margin-left:auto;">Add Service</button>
-        <button id="manualChallengeBtn" class="btn btn-small">Sign Challenge</button>
-      </div>
-      <div class="service-list" id="serviceList"></div>
-    </section>
+    <!-- Things to do with the selected key -->
+    <div id="keyTools" hidden>
+      <details class="card more" id="servicesSection">
+        <summary>Connected apps and websites (<span id="serviceBadge">0</span>)</summary>
+        <div class="more-body">
+          <div class="service-list" id="serviceList"></div>
+          <div class="row">
+            <button id="addServiceBtn" class="btn btn-quiet">Connect an app or website</button>
+            <button id="manualChallengeBtn" class="btn btn-quiet">Answer a sign-in request</button>
+          </div>
+        </div>
+      </details>
+    </div>
 
-    <section class="bottom-bar">
-      <button id="exportBtn" class="btn btn-small">Export</button>
-      <button id="importBtn" class="btn btn-small">Import</button>
-      <button id="syncExportBtn" class="btn btn-small">Sync Export</button>
-      <button id="syncImportBtn" class="btn btn-small">Sync Import</button>
-      <button id="auditBtn" class="btn btn-small">Audit</button>
-      <button id="deleteBtn" class="btn btn-small btn-danger">Delete User</button>
-    </section>
+    <details class="card more" id="manageSection">
+      <summary>Backups and key settings</summary>
+      <div class="more-body">
+        <div class="tool" data-needs-key><div><strong>Back up this key</strong><span>Save a copy of the selected key to a file.</span></div><button id="exportBtn" class="btn btn-quiet">Back up</button></div>
+        <div class="tool" data-needs-key><div><strong>Back up all keys</strong><span>Save every key to one password-protected file.</span></div><button id="syncExportBtn" class="btn btn-quiet">Back up all</button></div>
+        <div class="tool"><div><strong>Restore</strong><span>Bring keys back from a backup file.</span></div><button id="importBtn" class="btn btn-quiet">Restore</button></div>
+        <div class="tool" data-needs-key><div><strong>Activity</strong><span>See when the selected key was used.</span></div><button id="auditBtn" class="btn btn-quiet">View</button></div>
+        <div class="tool" data-needs-key><div><strong>Delete this key</strong><span>Remove the selected key from this computer.</span></div><button id="deleteBtn" class="btn btn-danger">Delete</button></div>
+        <p class="hint">Keys are tied to this computer, so backups can't be opened on a different one.</p>
+      </div>
+    </details>
   </main>
 
-  <!-- Auth success overlay -->
-  <div id="authOverlay" class="auth-overlay" style="display:none;">
-    <div class="auth-overlay-content">
-      <div class="auth-overlay-icon">&#9835;</div>
-      <div class="auth-overlay-title">Authentication Successful</div>
-      <div class="auth-overlay-subtitle" id="authOverlayUser"></div>
-      <canvas id="authOverlayVis" width="200" height="40"></canvas>
-      <div class="auth-overlay-fingerprint">
-        <canvas id="authOverlayFingerprint" width="108" height="108"></canvas>
-      </div>
-      <button id="authOverlayDismiss" class="btn btn-primary" disabled>Dismiss</button>
+  <!-- Song question -->
+  <div id="challengeDialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="challengeTitle" hidden>
+    <div class="dialog-box">
+      <h2 id="challengeTitle">Listen, then answer</h2>
+      <p id="challengeQuestion"></p>
+      <div class="stack" id="challengeOptions"></div>
+      <button id="challengeCancel" class="btn btn-quiet">Cancel</button>
     </div>
   </div>
 
-  <!-- Challenge dialog -->
-  <div id="challengeDialog" class="challenge-dialog" style="display:none;">
-    <div class="challenge-content">
-      <div class="challenge-title">Musical Challenge</div>
-      <div class="challenge-question" id="challengeQuestion"></div>
-      <div class="challenge-note">Listen to the passage, then answer:</div>
-      <div class="challenge-options" id="challengeOptions"></div>
-    </div>
-  </div>
-
-  <!-- TOTP input dialog -->
-  <div id="totpDialog" class="challenge-dialog" style="display:none;">
-    <div class="challenge-content">
-      <div class="challenge-title">TOTP Verification</div>
-      <div class="challenge-question">Enter your 6-digit code:</div>
-      <input type="text" id="totpInput" class="totp-input" maxlength="6" placeholder="000000">
-      <div class="challenge-options" style="flex-direction:row;gap:8px;">
-        <button id="totpSubmit" class="btn btn-primary">Verify</button>
-        <button id="totpCancel" class="btn btn-secondary">Cancel</button>
+  <!-- 6-digit code -->
+  <div id="totpDialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="totpTitle" hidden>
+    <div class="dialog-box">
+      <h2 id="totpTitle">Enter your 6-digit code</h2>
+      <input type="text" id="totpInput" class="code-input" maxlength="6" inputmode="numeric" placeholder="000000" aria-label="6-digit code">
+      <div class="row end">
+        <button id="totpCancel" class="btn btn-quiet">Cancel</button>
+        <button id="totpSubmit" class="btn btn-primary">Continue</button>
       </div>
     </div>
   </div>
 
-  <!-- Fingerprint confirmation dialog -->
-  <div id="fingerprintDialog" class="challenge-dialog" style="display:none;">
-    <div class="challenge-content">
-      <div class="challenge-title">Fingerprint Verification</div>
-      <div class="challenge-question">Does this fingerprint match your enrolled credential?</div>
+  <!-- Picture check -->
+  <div id="fingerprintDialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="fpTitle" hidden>
+    <div class="dialog-box center">
+      <h2 id="fpTitle">Is this your key's picture?</h2>
+      <p>It should look the same as when you created the key.</p>
       <canvas id="fingerprintDialogCanvas" width="144" height="144"></canvas>
-      <div class="challenge-options">
-        <button id="fpConfirm" class="btn btn-primary">Confirm Match</button>
-        <button id="fpDeny" class="btn btn-danger">Reject</button>
+      <div class="row end">
+        <button id="fpDeny" class="btn btn-quiet">No, stop</button>
+        <button id="fpConfirm" class="btn btn-primary">Yes, that's mine</button>
       </div>
     </div>
   </div>
 
-  <!-- Audit log dialog -->
-  <div id="auditDialog" class="challenge-dialog" style="display:none;">
-    <div class="challenge-content" style="max-width:500px;max-height:70vh;overflow-y:auto;">
-      <div class="challenge-title">Audit Log</div>
-      <div id="auditContent" style="text-align:left;"></div>
-      <button id="auditClose" class="btn btn-primary">Close</button>
+  <!-- Activity -->
+  <div id="auditDialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="auditTitle" hidden>
+    <div class="dialog-box wide">
+      <h2 id="auditTitle">Activity</h2>
+      <div id="auditContent"></div>
+      <div class="row end"><button id="auditClose" class="btn btn-primary">Close</button></div>
     </div>
   </div>
 
-  <!-- Service registration dialog -->
-  <div id="serviceRegDialog" class="challenge-dialog" style="display:none;">
-    <div class="challenge-content" style="max-width:420px;">
-      <div class="challenge-title">Register Service</div>
-      <div class="challenge-question">Paste a musikey:// URI or enter details manually:</div>
-      <textarea id="serviceRegUri" class="service-uri-input" rows="3" placeholder="musikey://register?service=Example&rpId=example.com&userId=user@example.com"></textarea>
-      <div class="service-manual-fields" id="serviceManualFields">
-        <input type="text" id="serviceRegName" placeholder="Service name" class="service-field">
-        <input type="text" id="serviceRegRpId" placeholder="Service domain (rpId)" class="service-field">
-        <input type="text" id="serviceRegUserId" placeholder="Your user ID at this service" class="service-field">
-        <input type="text" id="serviceRegEndpoint" placeholder="Endpoint URL (optional)" class="service-field">
+  <!-- Connect a service -->
+  <div id="serviceRegDialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="regTitle" hidden>
+    <div class="dialog-box wide">
+      <h2 id="regTitle">Connect an app or website</h2>
+      <div class="field">
+        <label for="serviceRegName">Name</label>
+        <input type="text" id="serviceRegName" placeholder="Example">
       </div>
-      <div class="challenge-options">
-        <button id="serviceRegSubmit" class="btn btn-primary">Register</button>
-        <button id="serviceRegCancel" class="btn btn-secondary">Cancel</button>
+      <div class="field">
+        <label for="serviceRegRpId">Web address</label>
+        <input type="text" id="serviceRegRpId" placeholder="example.com">
+      </div>
+      <div class="field">
+        <label for="serviceRegUserId">Your username there (optional)</label>
+        <input type="text" id="serviceRegUserId">
+      </div>
+      <details class="more">
+        <summary>I have a musikey:// link</summary>
+        <div class="more-body">
+          <textarea id="serviceRegUri" rows="3" aria-label="musikey link" placeholder="musikey://register?..."></textarea>
+          <div class="field">
+            <label for="serviceRegEndpoint">Endpoint URL (optional)</label>
+            <input type="text" id="serviceRegEndpoint">
+          </div>
+        </div>
+      </details>
+      <p id="serviceRegError" class="error-text" role="alert" hidden></p>
+      <div class="row end">
+        <button id="serviceRegCancel" class="btn btn-quiet">Cancel</button>
+        <button id="serviceRegSubmit" class="btn btn-primary">Connect</button>
       </div>
     </div>
   </div>
 
-  <!-- Challenge approval dialog -->
-  <div id="serviceChallengeDialog" class="challenge-dialog" style="display:none;">
-    <div class="challenge-content" style="max-width:420px;">
-      <div class="challenge-title">Authentication Request</div>
-      <div class="challenge-question" id="challengeApprovalMsg">A service is requesting authentication:</div>
-      <div class="service-challenge-details" id="challengeDetails"></div>
-      <textarea id="manualChallengeUri" class="service-uri-input" rows="3" placeholder="Paste musikey://auth?... URI or JSON challenge" style="display:none;"></textarea>
-      <div class="challenge-options">
+  <!-- Sign-in request -->
+  <div id="serviceChallengeDialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="challengeApprovalMsg" hidden>
+    <div class="dialog-box wide">
+      <h2 id="challengeApprovalMsg"></h2>
+      <textarea id="manualChallengeUri" rows="3" aria-label="Sign-in request" placeholder="Paste the musikey://auth link here" hidden></textarea>
+      <div class="details-list" id="challengeDetails"></div>
+      <p id="challengeError" class="error-text" role="alert" hidden></p>
+      <div id="challengeResponseOutput" hidden>
+        <label for="challengeResponseText">Signed response</label>
+        <textarea id="challengeResponseText" rows="4" readonly></textarea>
+        <button id="challengeResponseCopy" class="btn btn-quiet">Copy</button>
+      </div>
+      <div class="row end">
+        <button id="challengeDenyBtn" class="btn btn-quiet">Deny</button>
         <button id="challengeApproveBtn" class="btn btn-primary">Approve</button>
-        <button id="challengeDenyBtn" class="btn btn-danger">Deny</button>
-      </div>
-      <div class="challenge-response-output" id="challengeResponseOutput" style="display:none;">
-        <div class="challenge-question">Signed response:</div>
-        <textarea id="challengeResponseText" class="service-uri-input" rows="4" readonly></textarea>
-        <button id="challengeResponseCopy" class="btn btn-small">Copy</button>
-        <button id="challengeResponseClose" class="btn btn-small">Close</button>
       </div>
     </div>
   </div>
 
-  <!-- Sync passphrase dialog -->
-  <div id="syncDialog" class="challenge-dialog" style="display:none;">
-    <div class="challenge-content">
-      <div class="challenge-title" id="syncDialogTitle">Sync Passphrase</div>
-      <div class="challenge-question" id="syncDialogMsg">Enter a passphrase to encrypt the sync bundle:</div>
-      <input type="password" id="syncPassphrase" class="totp-input" placeholder="Sync passphrase">
-      <div class="challenge-options" style="flex-direction:row;gap:8px;">
-        <button id="syncSubmit" class="btn btn-primary">Submit</button>
-        <button id="syncCancel" class="btn btn-secondary">Cancel</button>
+  <!-- Ask for a passphrase -->
+  <div id="askDialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="askTitle" hidden>
+    <div class="dialog-box">
+      <h2 id="askTitle"></h2>
+      <p id="askMsg"></p>
+      <input type="password" id="askInput" aria-labelledby="askTitle" autocomplete="off">
+      <div class="row end">
+        <button id="askCancel" class="btn btn-quiet">Cancel</button>
+        <button id="askSubmit" class="btn btn-primary">Continue</button>
       </div>
     </div>
   </div>
 
-  <!-- Onboarding overlay -->
-  <div id="onboardingOverlay" class="onboarding-overlay" style="display:none;">
-    <div class="onboarding-content">
-      <div class="onboarding-steps">
-        <div class="onboarding-step" data-step="0">
-          <div class="onboarding-icon">&#9835;</div>
-          <div class="onboarding-step-title">Welcome to MusiKey</div>
-          <div class="onboarding-step-text">MusiKey turns musical compositions into cryptographic keys. Your passphrase generates a unique song, which is encrypted and stored as your credential. No two songs are alike.</div>
-        </div>
-        <div class="onboarding-step" data-step="1" style="display:none;">
-          <div class="onboarding-icon">&#9998;</div>
-          <div class="onboarding-step-title">Enroll a Credential</div>
-          <div class="onboarding-step-text">Enter a username and a strong passphrase (12+ characters, mixed case/digits/symbols). Choose a musical scale, then click <strong>Enroll</strong>. MusiKey generates a composition and encrypts it with cascaded key derivation.</div>
-        </div>
-        <div class="onboarding-step" data-step="2" style="display:none;">
-          <div class="onboarding-icon">&#9836;</div>
-          <div class="onboarding-step-title">Authenticate with Music</div>
-          <div class="onboarding-step-text">Select your user and enter your passphrase, then click <strong>Authenticate</strong>. MusiKey decrypts your song, verifies its musicality, and shows entropy and analysis scores. Click <strong>Play</strong> to hear it.</div>
-        </div>
-        <div class="onboarding-step" data-step="3" style="display:none;">
-          <div class="onboarding-icon">&#128274;</div>
-          <div class="onboarding-step-title">Security Features</div>
-          <div class="onboarding-step-text"><strong>Security Level</strong> controls verification depth. <strong>Multi-Factor Auth</strong> adds challenge-response or TOTP. After 5 failed attempts, the credential self-destructs. Rate limiting applies exponential backoff between tries.</div>
-        </div>
-        <div class="onboarding-step" data-step="4" style="display:none;">
-          <div class="onboarding-icon">&#127760;</div>
-          <div class="onboarding-step-title">Services &amp; Management</div>
-          <div class="onboarding-step-text">Use the <strong>Services</strong> panel to register external sites via the MusiKey Protocol (ECDSA authentication). The bottom bar has <strong>Export/Import</strong>, <strong>Sync</strong>, and <strong>Audit</strong> tools. Click <strong>?</strong> in the header anytime for help.</div>
-        </div>
+  <!-- Are you sure? -->
+  <div id="confirmDialog" class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMsg" hidden>
+    <div class="dialog-box">
+      <h2 id="confirmTitle"></h2>
+      <p id="confirmMsg"></p>
+      <div class="row end">
+        <button id="confirmCancel" class="btn btn-quiet">Cancel</button>
+        <button id="confirmOk" class="btn btn-danger"></button>
       </div>
-      <div class="onboarding-dots" id="onboardingDots">
-        <span class="onboarding-dot active"></span>
-        <span class="onboarding-dot"></span>
-        <span class="onboarding-dot"></span>
-        <span class="onboarding-dot"></span>
-        <span class="onboarding-dot"></span>
-      </div>
-      <div class="onboarding-nav">
-        <button id="onboardingBack" class="btn btn-secondary btn-small" style="display:none;">Back</button>
-        <button id="onboardingNext" class="btn btn-primary btn-small">Next</button>
-        <button id="onboardingDone" class="btn btn-primary btn-small" style="display:none;">Get Started</button>
-      </div>
-      <label class="onboarding-dismiss-label">
-        <input type="checkbox" id="onboardingDismiss"> Don't show again
-      </label>
     </div>
   </div>
 
-  <!-- Help panel -->
-  <div id="helpDialog" class="challenge-dialog" style="display:none;">
-    <div class="challenge-content help-panel-content">
-      <div class="challenge-title">MusiKey Help</div>
-      <div class="help-categories">
-        <div class="help-category">
-          <div class="help-category-title">Authentication</div>
-          <div class="help-item"><strong>Enroll</strong> — Create a credential by generating a unique musical composition encrypted with your passphrase.</div>
-          <div class="help-item"><strong>Authenticate</strong> — Decrypt and verify your stored composition to prove your identity.</div>
-          <div class="help-item"><strong>Play</strong> — Listen to your decrypted composition after a successful authentication.</div>
-          <div class="help-item"><strong>Security Level</strong> — Basic (decrypt only), Standard (+ musicality check), or High (+ visual fingerprint confirmation).</div>
-        </div>
-        <div class="help-category">
-          <div class="help-category-title">Security</div>
-          <div class="help-item"><strong>Multi-Factor Auth</strong> — Add challenge-response (musical questions) or TOTP (time-based codes) as a second factor.</div>
-          <div class="help-item"><strong>Song Fingerprint</strong> — A unique visual pattern derived from your composition for manual verification.</div>
-          <div class="help-item"><strong>Self-Destruct</strong> — After 5 consecutive failed attempts, the credential is permanently wiped.</div>
-          <div class="help-item"><strong>Rate Limiting</strong> — Exponential backoff (2, 4, 8, 16, 32 seconds) between failed attempts.</div>
-        </div>
-        <div class="help-category">
-          <div class="help-category-title">Services</div>
-          <div class="help-item"><strong>MusiKey Protocol</strong> — Register external services that use ECDSA signatures for authentication via musikey:// URIs.</div>
-          <div class="help-item"><strong>Sign Challenge</strong> — Manually paste and sign authentication challenges from services.</div>
-        </div>
-        <div class="help-category">
-          <div class="help-category-title">Management</div>
-          <div class="help-item"><strong>Export / Import</strong> — Save or load individual credential files (JSON).</div>
-          <div class="help-item"><strong>Sync Export / Import</strong> — Encrypted bundles for transferring credentials between machines.</div>
-          <div class="help-item"><strong>Audit</strong> — View a tamper-evident log of all authentication events.</div>
-          <div class="help-item"><strong>Delete User</strong> — Permanently remove a credential. This cannot be undone.</div>
-        </div>
-      </div>
-      <button id="helpClose" class="btn btn-primary">Close</button>
+  <!-- Help, also shown the first time -->
+  <div id="helpDialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="helpTitle" hidden>
+    <div class="dialog-box wide">
+      <h2 id="helpTitle">How MusiKey works</h2>
+      <ol class="steps">
+        <li><strong>Create a key.</strong> Pick a name and passphrase. MusiKey writes a song that nobody else has.</li>
+        <li><strong>Your song gets locked.</strong> Only your passphrase can open it.</li>
+        <li><strong>Sign in.</strong> Type your passphrase. If your song plays, it's really you.</li>
+      </ol>
+      <h3>Good to know</h3>
+      <ul class="plain">
+        <li>A forgotten passphrase can't be reset.</li>
+        <li>After a wrong passphrase there's a short wait. After 5 wrong tries in a row, the key locks.</li>
+        <li>Your song is put away after a minute. Sign in again to hear it.</li>
+        <li>Keys are tied to this computer and can't be opened on a different one.</li>
+      </ul>
+      <div class="row end"><button id="helpClose" class="btn btn-primary">Got it</button></div>
     </div>
   </div>
 

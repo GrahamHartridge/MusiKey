@@ -1,6 +1,6 @@
 import {
   MusikeyConfig, MusikeyScale, MusikeyCredential, MusikeySong,
-  MusikeyAnalysis, MusikeyError, DEFAULT_CONFIG, SCALE_NAMES, AuthLevel
+  MusikeyAnalysis, MusikeyError, DEFAULT_CONFIG, AuthLevel
 } from '../core/types';
 import { generateSong } from '../core/song';
 import { scramble, descramble, reencrypt } from '../core/crypto';
@@ -13,7 +13,7 @@ import { highlightNote, updatePiano, renderPiano, resetPiano } from './piano';
 import { triggerNote, updateVisualizer, renderVisualizer, pulseSuccess, shakeFailure, randomize, resetVisualizer } from './visualizer';
 import { computeSongFingerprint, renderFingerprint } from './fingerprint';
 import { generateChallenge, verifyChallenge, MusicChallenge } from '../core/challenge';
-import { generateTOTP, verifyTOTP, getTimeRemaining, TOTP_PERIOD } from '../core/totp';
+import { generateTOTP, verifyTOTP, getTimeRemaining } from '../core/totp';
 import { createCommitment, verifyCommitment } from '../core/zkp';
 import { createSyncBundle, importSyncBundle } from '../core/sync';
 import { register as webauthnRegister, authenticate as webauthnAuthenticate, verifyAssertion, generateChallenge as webauthnChallenge, reencryptPrivateKey } from '../core/fido2';
@@ -47,176 +47,200 @@ declare global {
   }
 }
 
-type AppState = 'idle' | 'enrolling' | 'authenticating' | 'playing' | 'success' | 'failure' | 'locked' | 'cooldown' | 'midi-recording';
+type StatusKind = 'info' | 'busy' | 'ok' | 'warn' | 'error';
 
-function escapeHtml(str: string): string {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
+const HELP_SEEN_KEY = 'musikey_onboarding_dismissed';
+const MIN_MIDI_NOTES = 32;
+const MAX_SONG_MS = 65535; // song times are stored as 16-bit milliseconds
 
-let config: MusikeyConfig = { ...DEFAULT_CONFIG };
-let state: AppState = 'idle';
-let player = new MusikeyPlayer();
+const SCALE_CHOICES: [MusikeyScale, string][] = [
+  [MusikeyScale.PENTATONIC, 'Calm (pentatonic)'],
+  [MusikeyScale.MAJOR, 'Bright (major)'],
+  [MusikeyScale.MINOR, 'Moody (minor)'],
+  [MusikeyScale.BLUES, 'Bluesy (blues)'],
+  [MusikeyScale.DORIAN, 'Jazzy (Dorian)'],
+  [MusikeyScale.MIXOLYDIAN, 'Folky (Mixolydian)'],
+  [MusikeyScale.CHROMATIC, 'Unusual (chromatic)'],
+];
+
+const ACTIVITY_LABELS: Record<string, string> = {
+  registration: 'Key created',
+  authentication: 'Signed in',
+  auth_failure: 'Sign-in failed',
+  key_rotation: 'Lock refreshed',
+  counter_mismatch: 'Warning: this key may have been copied',
+  service_register: 'App or website connected',
+  service_auth: 'Signed in to an app or website',
+  service_remove: 'App or website removed',
+};
+
+const config: MusikeyConfig = { ...DEFAULT_CONFIG };
+const player = new MusikeyPlayer();
+let busy = false;
 let lastSong: MusikeySong | null = null;
-let lastAnalysis: MusikeyAnalysis | null = null;
+let lastSongHash: string | null = null; // base64 hash for the 6-digit codes
 let lastTime = performance.now();
-let animId = 0;
 let songClearTimeout: ReturnType<typeof setTimeout> | null = null;
 let cooldownInterval: ReturnType<typeof setInterval> | null = null;
-
-// DOM elements
-let usernameInput: HTMLInputElement;
-let passphraseInput: HTMLInputElement;
-let scaleSelect: HTMLSelectElement;
-let lengthSlider: HTMLInputElement;
-let lengthLabel: HTMLSpanElement;
-let enrollBtn: HTMLButtonElement;
-let authBtn: HTMLButtonElement;
-let playBtn: HTMLButtonElement;
-let exportBtn: HTMLButtonElement;
-let importBtn: HTMLButtonElement;
-let deleteBtn: HTMLButtonElement;
-let statusEl: HTMLDivElement;
-let entropyEl: HTMLSpanElement;
-let analysisEl: HTMLDivElement;
-let attemptsEl: HTMLSpanElement;
-let userListEl: HTMLSelectElement;
-let pianoCanvas: HTMLCanvasElement;
-let visCanvas: HTMLCanvasElement;
-let pianoCtx: CanvasRenderingContext2D;
-let visCtx: CanvasRenderingContext2D;
-let strengthBar: HTMLDivElement;
-let strengthLabel: HTMLSpanElement;
-let fingerprintCanvas: HTMLCanvasElement;
-let fingerprintCtx: CanvasRenderingContext2D;
-let fingerprintSection: HTMLElement;
-let fingerprintLabel: HTMLSpanElement;
-let authLevelSelect: HTMLSelectElement;
-let mfaSection: HTMLElement;
-let mfaChallengeCheck: HTMLInputElement;
-let mfaTotpCheck: HTMLInputElement;
-let totpDisplay: HTMLElement;
-let totpCodeEl: HTMLSpanElement;
-let totpTimerBar: HTMLDivElement;
-let totpCountdown: HTMLSpanElement;
-let authOverlay: HTMLElement;
-let authOverlayUser: HTMLElement;
-let authOverlayDismiss: HTMLButtonElement;
-let authOverlayFpCanvas: HTMLCanvasElement;
-let challengeDialog: HTMLElement;
-let challengeQuestion: HTMLElement;
-let challengeOptions: HTMLElement;
-let totpDialog: HTMLElement;
-let totpInput: HTMLInputElement;
-let totpSubmit: HTMLButtonElement;
-let fingerprintDialog: HTMLElement;
-let fpDialogCanvas: HTMLCanvasElement;
-let fpConfirm: HTMLButtonElement;
-let fpDeny: HTMLButtonElement;
-let syncExportBtn: HTMLButtonElement;
-let auditBtn: HTMLButtonElement;
-let syncImportBtn: HTMLButtonElement;
-let syncDialog: HTMLElement;
-let syncDialogTitle: HTMLElement;
-let syncDialogMsg: HTMLElement;
-let syncPassphraseInput: HTMLInputElement;
-let syncSubmitBtn: HTMLButtonElement;
 let totpInterval: ReturnType<typeof setInterval> | null = null;
-let lastSongHash: string | null = null; // base64 hash for TOTP
-// Services UI
-let servicesSection: HTMLElement;
-let serviceList: HTMLElement;
-let serviceBadge: HTMLElement;
-let addServiceBtn: HTMLButtonElement;
-let manualChallengeBtn: HTMLButtonElement;
-let serviceRegDialog: HTMLElement;
-let serviceChallengeDialog: HTMLElement;
-let pendingProtocolRequestId: string | null = null;
-// Onboarding + help
-let onboardingOverlay: HTMLElement;
-let onboardingSteps: NodeListOf<HTMLElement>;
-let onboardingDots: NodeListOf<HTMLElement>;
-let onboardingBackBtn: HTMLButtonElement;
-let onboardingNextBtn: HTMLButtonElement;
-let onboardingDoneBtn: HTMLButtonElement;
-let onboardingDismissCheck: HTMLInputElement;
-let helpBtn: HTMLButtonElement;
-let helpDialog: HTMLElement;
-let helpCloseBtn: HTMLButtonElement;
-let currentOnboardingStep = 0;
-const ONBOARDING_TOTAL_STEPS = 5;
-const ONBOARDING_DISMISSED_KEY = 'musikey_onboarding_dismissed';
-let activeTooltip: HTMLElement | null = null;
 
-// MIDI input
 let midiManager: MidiManager | null = null;
 let midiMode = false;
-let midiBtn: HTMLButtonElement;
-let midiControls: HTMLElement;
-let midiDeviceSelect: HTMLSelectElement;
-let midiRecordBtn: HTMLButtonElement;
-let midiNoteCount: HTMLSpanElement;
-let midiRecDot: HTMLElement;
 let midiAudioCtx: AudioContext | null = null;
-let settingsRow: HTMLElement;
 
-// Passphrase strength checker
-interface StrengthResult {
-  score: number; // 0-4
-  label: string;
-  color: string;
-  entropy: number;
+function el<T extends HTMLElement = HTMLElement>(id: string): T {
+  const found = document.getElementById(id);
+  if (!found) throw new Error(`Missing element: ${id}`);
+  return found as T;
+}
+const input = (id: string) => el<HTMLInputElement>(id);
+const button = (id: string) => el<HTMLButtonElement>(id);
+const select = (id: string) => el<HTMLSelectElement>(id);
+const textarea = (id: string) => el<HTMLTextAreaElement>(id);
+const canvas = (id: string) => el<HTMLCanvasElement>(id);
+
+function show(id: string, visible: boolean): void {
+  el(id).hidden = !visible;
+}
+
+function selectedKey(): string {
+  return select('userList').value;
+}
+
+// --- Status, busy state and tabs ---
+
+function setStatus(message: string, kind: StatusKind = 'info'): void {
+  const status = el('status');
+  status.textContent = message;
+  status.className = `status ${kind}`;
+  status.hidden = !message;
+  if (message) status.scrollIntoView({ block: 'nearest' });
+}
+
+function setBusy(value: boolean): void {
+  busy = value;
+  for (const id of [
+    'tabSignin', 'tabCreate', 'enrollBtn', 'authBtn', 'midiBtn', 'midiRecordBtn',
+    'exportBtn', 'importBtn', 'deleteBtn', 'syncExportBtn', 'auditBtn',
+    'addServiceBtn', 'manualChallengeBtn',
+  ]) button(id).disabled = value;
+  select('userList').disabled = value;
+}
+
+function showTab(tab: 'signin' | 'create'): void {
+  const signin = tab === 'signin';
+  button('tabSignin').setAttribute('aria-selected', String(signin));
+  button('tabCreate').setAttribute('aria-selected', String(!signin));
+  show('panelSignin', signin);
+  show('panelCreate', !signin);
+  updateKeyTools();
+}
+
+function switchTab(tab: 'signin' | 'create'): void {
+  stopCooldown();
+  setStatus('');
+  showTab(tab);
+  if (tab === 'create') input('username').focus();
+  else if (selectedKey()) input('signinPass').focus();
+}
+
+function updateKeyTools(): void {
+  const hasKey = selectedKey() !== '';
+  const signinOpen = !el('panelSignin').hidden;
+  show('keyTools', signinOpen && hasKey);
+  show('manageSection', signinOpen);
+  document.querySelectorAll<HTMLElement>('[data-needs-key]').forEach(row => { row.hidden = !hasKey; });
+}
+
+async function refreshUserList(selectName?: string): Promise<string[]> {
+  const list = select('userList');
+  const wanted = selectName ?? list.value;
+  const users = await window.musikeyStore.listUsers();
+  list.innerHTML = '';
+  for (const name of users) list.appendChild(new Option(name, name));
+  if (users.includes(wanted)) list.value = wanted;
+  show('noKeys', users.length === 0);
+  show('signinForm', users.length > 0);
+  updateKeyTools();
+  await loadServices();
+  return users;
+}
+
+// --- Dialogs ---
+
+/** Which button Escape presses in each dialog, so no dialog is left half-finished. */
+const DIALOG_CANCEL: [string, string][] = [
+  ['confirmDialog', 'confirmCancel'],
+  ['askDialog', 'askCancel'],
+  ['challengeDialog', 'challengeCancel'],
+  ['totpDialog', 'totpCancel'],
+  ['fingerprintDialog', 'fpDeny'],
+  ['serviceChallengeDialog', 'challengeDenyBtn'],
+  ['serviceRegDialog', 'serviceRegCancel'],
+  ['auditDialog', 'auditClose'],
+  ['helpDialog', 'helpClose'],
+];
+
+/** Open a dialog and wait for one of its buttons. `accept` may return undefined to keep it open. */
+function runDialog<T>(id: string, okId: string, cancelId: string, focusId: string, accept: () => T | undefined, cancelled: T): Promise<T> {
+  return new Promise(resolve => {
+    const previous = document.activeElement as HTMLElement | null;
+    const finish = (value: T) => {
+      show(id, false);
+      button(okId).onclick = null;
+      button(cancelId).onclick = null;
+      previous?.focus();
+      resolve(value);
+    };
+    button(okId).onclick = () => {
+      const value = accept();
+      if (value !== undefined) finish(value);
+    };
+    button(cancelId).onclick = () => finish(cancelled);
+    show(id, true);
+    el(focusId).focus();
+  });
+}
+
+function askConfirm(title: string, message: string, okLabel: string): Promise<boolean> {
+  el('confirmTitle').textContent = title;
+  el('confirmMsg').textContent = message;
+  button('confirmOk').textContent = okLabel;
+  return runDialog('confirmDialog', 'confirmOk', 'confirmCancel', 'confirmCancel', () => true, false);
+}
+
+async function askPassphrase(title: string, message: string): Promise<string | null> {
+  const field = input('askInput');
+  el('askTitle').textContent = title;
+  el('askMsg').textContent = message;
+  field.value = '';
+  const value = await runDialog<string | null>(
+    'askDialog', 'askSubmit', 'askCancel', 'askInput', () => field.value || undefined, null);
+  field.value = '';
+  return value;
+}
+
+// --- Passphrase rules ---
+
+interface PassphraseCheck {
+  longEnough: boolean;
+  mixed: boolean;
   ok: boolean;
 }
 
-function checkPassphraseStrength(passphrase: string): StrengthResult {
-  if (!passphrase) return { score: 0, label: '', color: '#888', entropy: 0, ok: false };
-
-  const len = passphrase.length;
-  const hasUpper = /[A-Z]/.test(passphrase);
-  const hasLower = /[a-z]/.test(passphrase);
-  const hasDigit = /[0-9]/.test(passphrase);
-  const hasSymbol = /[^A-Za-z0-9]/.test(passphrase);
-  const categories = [hasUpper, hasLower, hasDigit, hasSymbol].filter(Boolean).length;
-
-  // Estimate entropy: log2(charset^length)
-  let charsetSize = 0;
-  if (hasLower) charsetSize += 26;
-  if (hasUpper) charsetSize += 26;
-  if (hasDigit) charsetSize += 10;
-  if (hasSymbol) charsetSize += 32;
-  if (charsetSize === 0) charsetSize = 26;
-  const entropy = Math.floor(len * Math.log2(charsetSize));
-
-  // Check for common patterns that reduce effective entropy
-  const hasSequential = /(?:012|123|234|345|456|567|678|789|abc|bcd|cde|def)/.test(passphrase.toLowerCase());
-  const hasRepeating = /(.)\1{2,}/.test(passphrase);
-  const penaltyBits = (hasSequential ? 10 : 0) + (hasRepeating ? 8 : 0);
-  const effectiveEntropy = Math.max(0, entropy - penaltyBits);
-
-  let score = 0;
-  if (len >= 8) score = 1;
-  if (len >= 12 && categories >= 3 && effectiveEntropy >= 50) score = 2;
-  if (len >= 16 && categories >= 3 && effectiveEntropy >= 65) score = 3;
-  if (len >= 20 && categories >= 4 && effectiveEntropy >= 80) score = 4;
-
-  const labels = ['Weak', 'Weak', 'Fair', 'Strong', 'Very Strong'];
-  const colors = ['#ff6b6b', '#ff6b6b', '#f0a500', '#4ecca3', '#4ecca3'];
-
-  return {
-    score,
-    label: labels[score],
-    color: colors[score],
-    entropy: effectiveEntropy,
-    ok: score >= 2 && len >= 12 && categories >= 3 && effectiveEntropy >= 50,
-  };
+function checkPassphrase(passphrase: string): PassphraseCheck {
+  const kinds = [/[A-Z]/, /[a-z]/, /[0-9]/, /[^A-Za-z0-9]/];
+  const longEnough = passphrase.length >= 12;
+  const mixed = kinds.filter(kind => kind.test(passphrase)).length >= 3;
+  return { longEnough, mixed, ok: longEnough && mixed };
 }
 
-function updateStrengthMeter(): void {
-  const result = checkPassphraseStrength(passphraseInput.value);
-  strengthBar.style.width = `${result.score * 25}%`;
-  strengthBar.style.background = result.color;
-  strengthLabel.textContent = result.label ? `${result.label} (~${result.entropy} bits)` : '';
-  strengthLabel.style.color = result.color;
+function updatePassphraseRules(): void {
+  const first = input('passphrase').value;
+  const check = checkPassphrase(first);
+  el('ruleLength').classList.toggle('ok', check.longEnough);
+  el('ruleMix').classList.toggle('ok', check.mixed);
+  el('ruleMatch').classList.toggle('ok', first !== '' && first === input('passphrase2').value);
 }
 
 // Credential integrity hash
@@ -385,342 +409,150 @@ function buildSongFromMidi(events: import('../core/types').MusikeyEvent[]): Musi
   return song;
 }
 
-async function toggleMidiMode(): Promise<void> {
-  if (state !== 'idle' && state !== 'success' && state !== 'failure') return;
+function updateMidiCount(count: number): void {
+  const left = MIN_MIDI_NOTES - count;
+  el('midiNoteCount').textContent = left > 0
+    ? `${count} notes so far, ${left} more to go`
+    : `${count} notes. Stop whenever you like.`;
+}
 
-  if (!midiMode) {
-    // Activate MIDI mode
-    if (!midiManager) {
-      midiManager = new MidiManager();
-      const ok = await midiManager.init();
-      if (!ok) {
-        setStatus('MIDI access denied or unavailable', '#ff6b6b');
-        return;
-      }
-    }
-
-    // Populate device list
-    const devices = midiManager.getInputs();
-    midiDeviceSelect.innerHTML = '';
-    if (devices.length === 0) {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = 'No MIDI devices found';
-      midiDeviceSelect.appendChild(opt);
-    } else {
-      for (const d of devices) {
-        const opt = document.createElement('option');
-        opt.value = d.id;
-        opt.textContent = d.name;
-        midiDeviceSelect.appendChild(opt);
-      }
-      // Auto-select first device
-      midiManager.selectInput(devices[0].id);
-    }
-
-    midiMode = true;
-    midiControls.style.display = '';
-    settingsRow.style.display = 'none';
-    midiBtn.classList.add('active');
-    setStatus('MIDI mode — select device and click Record', '#e94560');
-  } else {
-    // Deactivate MIDI mode
-    if (midiManager?.isRecording) {
-      midiManager.stopRecording();
-    }
-    if (midiAudioCtx) {
-      midiAudioCtx.close().catch(() => {});
-      midiAudioCtx = null;
-    }
-    midiMode = false;
-    midiControls.style.display = 'none';
-    settingsRow.style.display = '';
-    midiBtn.classList.remove('active');
-    midiRecordBtn.textContent = 'Record';
-    midiRecDot.style.display = 'none';
-    midiNoteCount.textContent = '0 notes';
-    setStatus('Ready', '#ececec');
+function setMidiMode(on: boolean): void {
+  midiMode = on;
+  show('midiControls', on);
+  show('songOptions', !on);
+  show('enrollBtn', !on);
+  const toggle = button('midiBtn');
+  toggle.setAttribute('aria-pressed', String(on));
+  toggle.textContent = on ? 'Let MusiKey write the song instead' : 'Play my own melody on a MIDI keyboard';
+  el('midiNoteCount').textContent = `Play at least ${MIN_MIDI_NOTES} notes`;
+  if (!on && midiAudioCtx) {
+    midiAudioCtx.close().catch(() => {});
+    midiAudioCtx = null;
   }
+}
+
+async function toggleMidiMode(): Promise<void> {
+  if (busy) return;
+  setStatus('');
+  if (midiMode) {
+    setMidiMode(false);
+    return;
+  }
+
+  if (!midiManager) {
+    const manager = new MidiManager();
+    if (!(await manager.init())) {
+      setStatus("MusiKey can't use MIDI keyboards on this computer right now.", 'error');
+      return;
+    }
+    midiManager = manager;
+  }
+
+  const devices = midiManager.getInputs();
+  if (devices.length === 0) {
+    setStatus('No MIDI keyboard found. Plug one in and try again.', 'warn');
+    return;
+  }
+  const list = select('midiDevice');
+  list.innerHTML = '';
+  for (const device of devices) list.appendChild(new Option(device.name, device.id));
+  setMidiMode(true);
 }
 
 async function handleMidiRecord(): Promise<void> {
   if (!midiManager) return;
 
   if (!midiManager.isRecording) {
-    // Validate username + passphrase before recording (don't waste user's performance)
-    const username = usernameInput.value.trim();
-    const passphrase = passphraseInput.value;
-    if (!username || !passphrase) {
-      setStatus('Enter username and passphrase before recording', '#ff6b6b');
+    // Check the form first so a good performance isn't wasted
+    if (!(await readCreateForm())) return;
+    if (!midiManager.selectInput(select('midiDevice').value)) {
+      setStatus('That keyboard is no longer connected. Plug it in and try again.', 'error');
       return;
     }
-    const strength = checkPassphraseStrength(passphrase);
-    if (!strength.ok) {
-      setStatus('Passphrase too weak — need 12+ chars, 3+ categories', '#ff6b6b');
-      return;
-    }
-
-    // Check device selection
-    const deviceId = midiDeviceSelect.value;
-    if (!deviceId) {
-      setStatus('No MIDI device selected', '#ff6b6b');
-      return;
-    }
-    midiManager.selectInput(deviceId);
-
-    // Set up callbacks
     midiManager.onNote = (note, velocity) => {
       highlightNote(note);
       playMidiNote(note, velocity);
-      // Update counter immediately on note-on (includes held notes)
-      const total = midiManager!.noteCount;
-      const min = 32;
-      midiNoteCount.textContent = `${total} note${total !== 1 ? 's' : ''}${total < min ? ` (min ${min})` : ''}`;
+      updateMidiCount(midiManager!.noteCount);
     };
-    midiManager.onEventCaptured = (count) => {
-      const min = 32;
-      midiNoteCount.textContent = `${count} note${count !== 1 ? 's' : ''}${count < min ? ` (min ${min})` : ''}`;
-    };
-
+    midiManager.onEventCaptured = updateMidiCount;
     midiManager.startRecording();
-    state = 'midi-recording';
-    midiRecordBtn.textContent = 'Stop';
-    midiRecDot.style.display = '';
-    midiNoteCount.textContent = '0 notes (min 32)';
-    setButtonsEnabled(false);
-    midiRecordBtn.disabled = false;
-    setStatus('Recording MIDI — play your melody...', '#e94560');
-  } else {
-    // Stop recording and process
-    const events = midiManager.stopRecording();
-    midiRecordBtn.textContent = 'Record';
-    midiRecDot.style.display = 'none';
-    state = 'idle';
-
-    if (events.length < 32) {
-      setStatus(`Need at least 32 notes (got ${events.length})`, '#ff6b6b');
-      setButtonsEnabled(true);
-      return;
-    }
-
-    // Build song from MIDI events
-    const song = buildSongFromMidi(events);
-
-    if (song.entropyBits < 40) {
-      setStatus(`Insufficient entropy (${song.entropyBits} bits, need 40+). Try more varied notes.`, '#ff6b6b');
-      setButtonsEnabled(true);
-      return;
-    }
-
-    const a = analyze(song, config.musicalityThreshold);
-    if (!a.isValidMusic) {
-      setStatus('Recording failed musicality check. Try a more melodic performance.', '#ff6b6b');
-      setButtonsEnabled(true);
-      return;
-    }
-
-    // All checks passed — proceed with enrollment
-    await doMidiEnroll(song, a);
+    setBusy(true);
+    button('midiRecordBtn').disabled = false;
+    button('midiRecordBtn').textContent = 'Stop and create key';
+    updateMidiCount(0);
+    setStatus('Recording. Play your melody.', 'busy');
+    return;
   }
+
+  const events = midiManager.stopRecording();
+  button('midiRecordBtn').textContent = 'Start recording';
+  setBusy(false);
+
+  if (events.length < MIN_MIDI_NOTES) {
+    setStatus(`That was ${events.length} notes. Please play at least ${MIN_MIDI_NOTES}.`, 'error');
+    return;
+  }
+  const song = buildSongFromMidi(events);
+  if (song.entropyBits < 40) {
+    setStatus('That melody would be too easy to guess. Try using more different notes.', 'error');
+    return;
+  }
+  const analysis = analyze(song, config.musicalityThreshold);
+  if (!analysis.isValidMusic) {
+    setStatus("MusiKey couldn't recognise that as a melody. Try smaller steps between notes and a steadier rhythm.", 'error');
+    return;
+  }
+  const form = await readCreateForm();
+  if (form) await createKey(form.name, form.passphrase, song, analysis, 'MIDI enrollment');
 }
 
-async function doMidiEnroll(song: MusikeySong, a: MusikeyAnalysis): Promise<void> {
-  const username = usernameInput.value.trim();
-  const passphrase = passphraseInput.value;
-  if (!username || !passphrase) {
-    setStatus('Enter username and passphrase', '#ff6b6b');
-    setButtonsEnabled(true);
-    return;
-  }
+// --- Creating a key ---
 
-  const strength = checkPassphraseStrength(passphrase);
-  if (!strength.ok) {
-    setStatus('Passphrase too weak — need 12+ chars, 3+ categories', '#ff6b6b');
-    setButtonsEnabled(true);
-    return;
-  }
-
-  state = 'enrolling';
-  setStatus('PBKDF2 → Argon2id → double AES-256-GCM...', '#e94560');
-  await new Promise(r => setTimeout(r, 100));
-
-  const { scrambled, error } = await scramble(song, passphrase, config.scrambleIterations);
-  if (error !== MusikeyError.OK) {
-    setStatus('Encryption failed', '#ff6b6b');
-    shakeFailure();
-    state = 'failure';
-    setButtonsEnabled(true);
-    return;
-  }
-
-  const mfaConfig: any = {};
-  if (mfaChallengeCheck.checked) mfaConfig.challengeResponse = true;
-  if (mfaTotpCheck.checked) mfaConfig.totp = true;
-  const hasMfa = Object.keys(mfaConfig).length > 0;
-
-  const credential: MusikeyCredential = {
-    userId: username,
-    scrambledSong: scrambled,
-    scale: song.scale,
-    rootNote: song.rootNote,
-    createdTimestamp: Date.now(),
-    lastAuthTimestamp: 0,
-    lastFailedTimestamp: 0,
-    authAttempts: 0,
-    failedAttempts: 0,
-    locked: false,
-    version: 3,
-    integrityHash: '',
-    keyVersion: 1,
-    authLevel: getAuthLevel(),
-    mfa: hasMfa ? mfaConfig : undefined,
+/** Read and check the create form. Shows what to fix and returns null if something is wrong. */
+async function readCreateForm(): Promise<{ name: string; passphrase: string } | null> {
+  const name = input('username').value.trim();
+  const passphrase = input('passphrase').value;
+  const problem = (message: string, focusId: string): null => {
+    setStatus(message, 'error');
+    input(focusId).focus();
+    return null;
   };
 
-  // ZKP commitment
-  const songBuf = new ArrayBuffer(song.eventCount * 6);
-  const songView = new DataView(songBuf);
-  for (let i = 0; i < song.eventCount; i++) {
-    const off = i * 6;
-    songView.setUint8(off, song.events[i].note);
-    songView.setUint8(off + 1, song.events[i].velocity);
-    songView.setUint16(off + 2, song.events[i].duration, true);
-    songView.setUint16(off + 4, song.events[i].timestamp, true);
-  }
-  const songHashBuf = await crypto.subtle.digest('SHA-256', songBuf);
-  credential.zkpCommitment = await createCommitment(songHashBuf);
-
-  // WebAuthn registration
-  setStatus('Generating ECDSA P-256 key pair...', '#e94560');
-  try {
-    const challenge = webauthnChallenge();
-    const { webauthnCredential } = await webauthnRegister(
-      {
-        rp: { id: 'musikey.local', name: 'MusiKey' },
-        user: { id: username, name: username, displayName: username },
-        challenge,
-        pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
-        attestation: 'direct',
-      },
-      passphrase,
-      config.scrambleIterations
-    );
-    credential.webauthn = webauthnCredential;
-    credential.mfa = { ...credential.mfa, webauthnSignature: true };
-  } catch {
-    // Continue without WebAuthn
-  }
-
-  const auditEntry = await createAuditEntry(
-    'registration',
-    credential.webauthn?.rpId || 'musikey.local',
-    credential.webauthn?.credentialId || username,
-    username,
-    0,
-    'MIDI enrollment'
-  );
-  appendAuditEntry(credential, auditEntry);
-
-  credential.integrityHash = await computeIntegrityHash(credential);
-  await window.musikeyStore.saveCredential(credential);
-  await refreshUserList();
-
-  lastSong = song;
-  setAnalysis(a);
-  entropyEl.textContent = String(song.entropyBits);
-  attemptsEl.textContent = '0 / ' + config.maxFailedAttempts;
-
-  await showFingerprint(song, fingerprintCanvas, fingerprintCtx);
-
-  if (mfaTotpCheck.checked && lastSongHash) {
-    startTotpDisplay();
-    mfaSection.style.display = '';
-  }
-
-  setStatus(`Enrolled "${username}" via MIDI — PBKDF2+Argon2id + double AES-GCM`, '#4ecca3');
-  pulseSuccess();
-  state = 'success';
-  setButtonsEnabled(true);
-
-  passphraseInput.value = '';
-  updateStrengthMeter();
-  scheduleSongClear();
-  playCurrentSong();
-}
-
-function setStatus(message: string, color: string = '#ececec'): void {
-  statusEl.textContent = message;
-  statusEl.style.color = color;
-}
-
-function setAnalysis(a: MusikeyAnalysis | null): void {
-  lastAnalysis = a;
-  if (!a) {
-    analysisEl.innerHTML = '';
-    return;
-  }
-  analysisEl.innerHTML = `
-    <div class="analysis-row"><span>Harmonic</span><div class="bar-bg"><div class="bar-fill" style="width:${a.harmonicScore * 100}%;background:#4ecca3"></div></div><span>${a.harmonicScore.toFixed(2)}</span></div>
-    <div class="analysis-row"><span>Melody</span><div class="bar-bg"><div class="bar-fill" style="width:${a.melodyScore * 100}%;background:#e94560"></div></div><span>${a.melodyScore.toFixed(2)}</span></div>
-    <div class="analysis-row"><span>Rhythm</span><div class="bar-bg"><div class="bar-fill" style="width:${a.rhythmScore * 100}%;background:#0f3460"></div></div><span>${a.rhythmScore.toFixed(2)}</span></div>
-    <div class="analysis-row"><span>Scale</span><div class="bar-bg"><div class="bar-fill" style="width:${a.scaleAdherence * 100}%;background:#e94560"></div></div><span>${a.scaleAdherence.toFixed(2)}</span></div>
-    <div class="analysis-overall"><span>Overall: ${a.overallMusicality.toFixed(2)} <span class="info-icon" data-tooltip="Combined musicality score (0-1). Threshold is 0.70 for Standard/High security levels.">&#9432;</span></span><span class="${a.isValidMusic ? 'valid' : 'invalid'}">${a.isValidMusic ? 'VALID' : 'INVALID'}</span></div>
-  `;
-  setupTooltips();
-}
-
-async function refreshUserList(): Promise<void> {
+  if (!name) return problem('Give your key a name first.', 'username');
   const users = await window.musikeyStore.listUsers();
-  userListEl.innerHTML = '<option value="">-- Select User --</option>';
-  for (const u of users) {
-    const opt = document.createElement('option');
-    opt.value = u;
-    opt.textContent = u;
-    userListEl.appendChild(opt);
+  if (users.includes(name)) return problem(`You already have a key called "${name}". Pick a different name.`, 'username');
+  const check = checkPassphrase(passphrase);
+  if (!check.longEnough) return problem('Your passphrase needs at least 12 characters.', 'passphrase');
+  if (!check.mixed) return problem('Mix at least 3 kinds of characters: capital letters, small letters, numbers, symbols.', 'passphrase');
+  if (passphrase !== input('passphrase2').value) return problem("The two passphrases don't match. Type the second one again.", 'passphrase2');
+  return { name, passphrase };
+}
+
+/** Write songs until one passes the musicality check and fits the stored time range. */
+function composeSong(): { song: MusikeySong; analysis: MusikeyAnalysis } | null {
+  config.songLength = parseInt(select('songLength').value);
+  config.preferredScale = parseInt(select('scale').value) as MusikeyScale;
+  for (let i = 0; i < 500; i++) {
+    const song = generateSong(config);
+    const analysis = analyze(song, config.musicalityThreshold);
+    if (analysis.isValidMusic && song.entropyBits >= 40 && song.totalDuration <= MAX_SONG_MS) return { song, analysis };
   }
+  return null;
 }
 
-// Schedule clearing sensitive song data from memory
-function scheduleSongClear(): void {
-  if (songClearTimeout) clearTimeout(songClearTimeout);
-  songClearTimeout = setTimeout(() => {
-    lastSong = null;
-    lastAnalysis = null;
-  }, 60000); // 60 seconds
+async function doEnroll(): Promise<void> {
+  if (busy || midiMode) return;
+  const form = await readCreateForm();
+  if (!form) return;
+  const composed = composeSong();
+  if (!composed) {
+    setStatus("MusiKey couldn't write a good song in that style. Try again, or pick another style.", 'error');
+    return;
+  }
+  await createKey(form.name, form.passphrase, composed.song, composed.analysis, 'Initial enrollment');
 }
 
-// Rate limiting: exponential backoff
-function getCooldownRemaining(credential: MusikeyCredential): number {
-  if (!credential.lastFailedTimestamp || credential.failedAttempts === 0) return 0;
-  const backoffSeconds = Math.pow(2, Math.min(credential.failedAttempts, 5));
-  const elapsed = (Date.now() - credential.lastFailedTimestamp) / 1000;
-  return Math.max(0, backoffSeconds - elapsed);
-}
-
-function startCooldownTimer(seconds: number): void {
-  state = 'cooldown';
-  setButtonsEnabled(false);
-  let remaining = Math.ceil(seconds);
-
-  const tick = () => {
-    if (remaining <= 0) {
-      if (cooldownInterval) clearInterval(cooldownInterval);
-      cooldownInterval = null;
-      state = 'idle';
-      setButtonsEnabled(true);
-      setStatus('Ready', '#ececec');
-      return;
-    }
-    setStatus(`Rate limited — wait ${remaining}s`, '#f0a500');
-    remaining--;
-  };
-
-  tick();
-  cooldownInterval = setInterval(tick, 1000);
-}
-
-// Compute and display song fingerprint
-async function showFingerprint(song: MusikeySong, canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D): Promise<void> {
-  // Serialize events to get song data for hashing
+function serializeSong(song: MusikeySong): ArrayBuffer {
   const buffer = new ArrayBuffer(song.eventCount * 6);
   const view = new DataView(buffer);
   for (let i = 0; i < song.eventCount; i++) {
@@ -730,1660 +562,982 @@ async function showFingerprint(song: MusikeySong, canvas: HTMLCanvasElement, ctx
     view.setUint16(offset + 2, song.events[i].duration, true);
     view.setUint16(offset + 4, song.events[i].timestamp, true);
   }
-  const hash = await crypto.subtle.digest('SHA-256', buffer);
-  lastSongHash = btoa(String.fromCharCode(...new Uint8Array(hash)));
-  const grid = await computeSongFingerprint(hash);
-  renderFingerprint(ctx, grid, canvas.width, canvas.height);
-  fingerprintSection.style.display = '';
-  // Show first 8 hex chars as label
-  const hexLabel = Array.from(new Uint8Array(hash).slice(0, 4)).map(b => b.toString(16).padStart(2, '0')).join('');
-  fingerprintLabel.textContent = hexLabel;
+  return buffer;
 }
 
-// Auth success overlay
-function showAuthOverlay(username: string, song: MusikeySong): void {
-  authOverlayUser.textContent = username;
-  authOverlay.style.display = '';
-
-  // Show fingerprint in overlay
-  const fpCtx = authOverlayFpCanvas.getContext('2d');
-  if (fpCtx) {
-    showFingerprint(song, authOverlayFpCanvas, fpCtx);
-  }
-
-  // Disable dismiss for 3 seconds
-  authOverlayDismiss.disabled = true;
-  setTimeout(() => {
-    authOverlayDismiss.disabled = false;
-  }, 3000);
+function hashSong(song: MusikeySong): Promise<ArrayBuffer> {
+  return crypto.subtle.digest('SHA-256', serializeSong(song));
 }
 
-function hideAuthOverlay(): void {
-  authOverlay.style.display = 'none';
-}
+async function createKey(name: string, passphrase: string, song: MusikeySong, analysis: MusikeyAnalysis, auditNote: string): Promise<void> {
+  setBusy(true);
+  hideSong();
+  setStatus('Locking your song with your passphrase. This takes a few seconds.', 'busy');
+  await new Promise(r => setTimeout(r, 100));
 
-// Challenge-response MFA
-function showChallengeDialog(challenge: MusicChallenge): Promise<boolean> {
-  return new Promise((resolve) => {
-    challengeQuestion.textContent = challenge.question;
-    challengeOptions.innerHTML = '';
-    for (const opt of challenge.options) {
-      const btn = document.createElement('button');
-      btn.className = 'challenge-option-btn';
-      btn.textContent = opt;
-      btn.addEventListener('click', () => {
-        challengeDialog.style.display = 'none';
-        resolve(verifyChallenge(challenge, opt));
-      });
-      challengeOptions.appendChild(btn);
+  try {
+    const { scrambled, error } = await scramble(song, passphrase, config.scrambleIterations);
+    if (error !== MusikeyError.OK) {
+      setStatus("Your key couldn't be created because locking the song failed. Please try again.", 'error');
+      return;
     }
-    challengeDialog.style.display = '';
-  });
-}
 
-// TOTP input dialog
-function showTotpDialog(): Promise<boolean> {
-  return new Promise((resolve) => {
-    totpInput.value = '';
-    totpDialog.style.display = '';
-    totpInput.focus();
+    const wantsCode = input('mfaTotp').checked;
+    const mfa: NonNullable<MusikeyCredential['mfa']> = {};
+    if (input('mfaChallengeResponse').checked) mfa.challengeResponse = true;
+    if (wantsCode) mfa.totp = true;
 
-    const cancelBtn = document.getElementById('totpCancel') as HTMLButtonElement;
-    const cleanup = () => {
-      totpSubmit.removeEventListener('click', handler);
-      cancelBtn.removeEventListener('click', cancelHandler);
-      totpDialog.style.display = 'none';
+    const credential: MusikeyCredential = {
+      userId: name,
+      scrambledSong: scrambled,
+      scale: song.scale,
+      rootNote: song.rootNote,
+      createdTimestamp: Date.now(),
+      lastAuthTimestamp: 0,
+      lastFailedTimestamp: 0,
+      authAttempts: 0,
+      failedAttempts: 0,
+      locked: false,
+      version: 3,
+      integrityHash: '',
+      keyVersion: 1,
+      authLevel: parseInt(select('authLevel').value) as AuthLevel,
+      mfa: Object.keys(mfa).length > 0 ? mfa : undefined,
     };
-    const handler = async () => {
-      const code = totpInput.value.trim();
-      if (code.length !== 6) return;
-      cleanup();
-      if (!lastSongHash) { resolve(false); return; }
-      const ok = await verifyTOTP(lastSongHash, code);
-      resolve(ok);
-    };
-    const cancelHandler = () => { cleanup(); resolve(false); };
-    totpSubmit.addEventListener('click', handler);
-    cancelBtn.addEventListener('click', cancelHandler);
-  });
-}
+    credential.zkpCommitment = await createCommitment(await hashSong(song));
 
-// Fingerprint confirmation dialog
-async function showFingerprintConfirmDialog(song: MusikeySong): Promise<boolean> {
-  const ctx = fpDialogCanvas.getContext('2d');
-  if (ctx) {
-    await showFingerprint(song, fpDialogCanvas, ctx);
+    // WebAuthn registration: ECDSA P-256 key pair
+    try {
+      const { webauthnCredential } = await webauthnRegister(
+        {
+          rp: { id: 'musikey.local', name: 'MusiKey' },
+          user: { id: name, name, displayName: name },
+          challenge: webauthnChallenge(),
+          pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+          attestation: 'direct',
+        },
+        passphrase,
+        config.scrambleIterations
+      );
+      credential.webauthn = webauthnCredential;
+      credential.mfa = { ...credential.mfa, webauthnSignature: true };
+    } catch {
+      // Continue without WebAuthn
+    }
+
+    appendAuditEntry(credential, await createAuditEntry(
+      'registration',
+      credential.webauthn?.rpId || 'musikey.local',
+      credential.webauthn?.credentialId || name,
+      name, 0, auditNote
+    ));
+    credential.integrityHash = await computeIntegrityHash(credential);
+    await window.musikeyStore.saveCredential(credential);
+
+    el<HTMLFormElement>('createForm').reset();
+    updatePassphraseRules();
+    if (midiMode) setMidiMode(false);
+    await refreshUserList(name);
+
+    await openSong(name, song, analysis);
+    if (wantsCode) startTotpDisplay(name);
+    pulseSuccess();
+    setStatus(`Your key "${name}" is ready, and this is its song. From now on, use the Sign in tab.`, 'ok');
+  } catch {
+    setStatus("Your key couldn't be saved. Please try again.", 'error');
+  } finally {
+    setBusy(false);
   }
-  fingerprintDialog.style.display = '';
-
-  return new Promise((resolve) => {
-    const onConfirm = () => {
-      fingerprintDialog.style.display = 'none';
-      fpConfirm.removeEventListener('click', onConfirm);
-      fpDeny.removeEventListener('click', onDeny);
-      resolve(true);
-    };
-    const onDeny = () => {
-      fingerprintDialog.style.display = 'none';
-      fpConfirm.removeEventListener('click', onConfirm);
-      fpDeny.removeEventListener('click', onDeny);
-      resolve(false);
-    };
-    fpConfirm.addEventListener('click', onConfirm);
-    fpDeny.addEventListener('click', onDeny);
-  });
 }
 
-// Sync passphrase dialog
-function showSyncDialog(title: string, message: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    syncDialogTitle.textContent = title;
-    syncDialogMsg.textContent = message;
-    syncPassphraseInput.value = '';
-    syncDialog.style.display = '';
-    syncPassphraseInput.focus();
+// --- The song card ---
 
-    const cancelBtn = document.getElementById('syncCancel') as HTMLButtonElement;
-    const cleanup = () => {
-      syncSubmitBtn.removeEventListener('click', handler);
-      cancelBtn.removeEventListener('click', cancelHandler);
-      syncDialog.style.display = 'none';
-    };
-    const handler = () => {
-      const val = syncPassphraseInput.value.trim();
-      cleanup();
-      resolve(val || null);
-    };
-    const cancelHandler = () => { cleanup(); resolve(null); };
-    syncSubmitBtn.addEventListener('click', handler);
-    cancelBtn.addEventListener('click', cancelHandler);
-  });
+async function drawPicture(song: MusikeySong, target: HTMLCanvasElement): Promise<string> {
+  const hash = await hashSong(song);
+  lastSongHash = btoa(String.fromCharCode(...new Uint8Array(hash)));
+  renderFingerprint(target.getContext('2d')!, await computeSongFingerprint(hash), target.width, target.height);
+  return Array.from(new Uint8Array(hash).slice(0, 4)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-// Get current auth level from dropdown
-function getAuthLevel(): AuthLevel {
-  return parseInt(authLevelSelect.value) as AuthLevel;
+async function openSong(name: string, song: MusikeySong, analysis: MusikeyAnalysis): Promise<void> {
+  lastSong = song;
+  const code = await drawPicture(song, canvas('fingerprint'));
+  el('songTitle').textContent = `${name}'s song`;
+
+  const rows: [string, string][] = [
+    ['Song randomness', `${song.entropyBits} bits`],
+    ['Harmony', analysis.harmonicScore.toFixed(2)],
+    ['Melody', analysis.melodyScore.toFixed(2)],
+    ['Rhythm', analysis.rhythmScore.toFixed(2)],
+    ['Notes in scale', analysis.scaleAdherence.toFixed(2)],
+    ['Overall musicality (0.70 to pass)', analysis.overallMusicality.toFixed(2)],
+    ['Picture code', code],
+    ['Protection', 'PBKDF2, Argon2id, AES-256-GCM, ECDSA P-256'],
+  ];
+  const tech = el('techDetails');
+  tech.innerHTML = '';
+  for (const [label, value] of rows) {
+    const row = document.createElement('div');
+    for (const text of [label, value]) {
+      const span = document.createElement('span');
+      span.textContent = text;
+      row.appendChild(span);
+    }
+    tech.appendChild(row);
+  }
+
+  show('songCard', true);
+  startPlayback();
+
+  // Don't keep the unlocked song in memory for long
+  if (songClearTimeout) clearTimeout(songClearTimeout);
+  songClearTimeout = setTimeout(() => {
+    hideSong();
+    if (!busy) setStatus('Your song has been put away. Sign in to hear it again.');
+  }, 60000);
 }
 
-// Start TOTP rolling display
-function startTotpDisplay(): void {
+function hideSong(): void {
+  if (songClearTimeout) clearTimeout(songClearTimeout);
+  songClearTimeout = null;
+  stopPlayback();
+  lastSong = null;
+  lastSongHash = null;
+  show('songCard', false);
+}
+
+function startPlayback(): void {
+  if (!lastSong) return;
+  button('playBtn').textContent = 'Stop';
+  player.onNote = (_idx, event) => {
+    highlightNote(event.note);
+    triggerNote(event.note, event.velocity);
+  };
+  player.onComplete = () => { button('playBtn').textContent = 'Play'; };
+  player.play(lastSong);
+}
+
+function stopPlayback(): void {
+  player.stop();
+  resetPiano();
+  resetVisualizer();
+  button('playBtn').textContent = 'Play';
+}
+
+/** Codes stay visible after the song is put away: they are needed for the next sign-in. */
+function startTotpDisplay(name: string): void {
+  const secret = lastSongHash;
+  if (!secret) return;
   if (totpInterval) clearInterval(totpInterval);
-  if (!lastSongHash) return;
-
-  totpDisplay.style.display = '';
+  el('totpName').textContent = name;
+  show('totpDisplay', true);
   const update = async () => {
-    if (!lastSongHash) return;
-    const code = await generateTOTP(lastSongHash);
-    totpCodeEl.textContent = code;
-    const remaining = getTimeRemaining();
-    totpCountdown.textContent = `${remaining}s`;
-    totpTimerBar.style.width = `${(remaining / TOTP_PERIOD) * 100}%`;
+    el('totpCode').textContent = await generateTOTP(secret);
+    el('totpCountdown').textContent = `${getTimeRemaining()}s`;
   };
   update();
   totpInterval = setInterval(update, 1000);
 }
 
 function stopTotpDisplay(): void {
-  if (totpInterval) { clearInterval(totpInterval); totpInterval = null; }
-  totpDisplay.style.display = 'none';
+  if (totpInterval) clearInterval(totpInterval);
+  totpInterval = null;
+  show('totpDisplay', false);
 }
 
-// Run MFA checks after basic auth succeeds
-async function runMfaChecks(credential: MusikeyCredential, song: MusikeySong): Promise<boolean> {
-  const mfa = credential.mfa;
-  if (!mfa) return true;
+// --- Signing in ---
 
-  // Challenge-response
-  if (mfa.challengeResponse) {
+/** Seconds left before another try is allowed (doubles with each wrong try). */
+function getCooldownRemaining(credential: MusikeyCredential): number {
+  if (!credential.lastFailedTimestamp || credential.failedAttempts === 0) return 0;
+  const backoffSeconds = Math.pow(2, Math.min(credential.failedAttempts, 5));
+  const elapsed = (Date.now() - credential.lastFailedTimestamp) / 1000;
+  return Math.max(0, backoffSeconds - elapsed);
+}
+
+function stopCooldown(): void {
+  if (cooldownInterval) clearInterval(cooldownInterval);
+  cooldownInterval = null;
+  if (!busy) button('authBtn').disabled = false;
+}
+
+function startCooldown(seconds: number, reason: string, triesLeft: number): void {
+  stopCooldown();
+  let remaining = Math.ceil(seconds);
+  const tries = triesLeft === 1 ? '1 try left before this key locks.' : `${triesLeft} tries left before this key locks.`;
+  const tick = () => {
+    if (remaining <= 0) {
+      stopCooldown();
+      setStatus(`${reason} ${tries} You can try again now.`, 'warn');
+      input('signinPass').focus();
+      return;
+    }
+    button('authBtn').disabled = true;
+    setStatus(`${reason} ${tries} You can try again in ${remaining}s.`, 'error');
+    remaining--;
+  };
+  tick();
+  cooldownInterval = setInterval(tick, 1000);
+}
+
+function lockedMessage(name: string): string {
+  return `"${name}" is locked after ${config.maxFailedAttempts} wrong tries and can't be opened any more.`;
+}
+
+/** Count a wrong try, then lock the key or start the waiting time. */
+async function recordFailure(credential: MusikeyCredential, reason: string): Promise<() => void> {
+  credential.failedAttempts++;
+  credential.lastFailedTimestamp = Date.now();
+  shakeFailure();
+  if (credential.failedAttempts >= config.maxFailedAttempts) {
+    credential.locked = true;
+    (credential as any)._selfDestruct = true;
+    await window.musikeyStore.saveCredential(credential);
+    await refreshUserList();
+    return () => setStatus(lockedMessage(credential.userId), 'error');
+  }
+  await window.musikeyStore.saveCredential(credential);
+  const wait = getCooldownRemaining(credential);
+  return () => startCooldown(wait, reason, config.maxFailedAttempts - credential.failedAttempts);
+}
+
+function askSongQuestion(challenge: MusicChallenge): Promise<boolean> {
+  return new Promise(resolve => {
+    const options = el('challengeOptions');
+    const finish = (ok: boolean) => {
+      show('challengeDialog', false);
+      button('challengeCancel').onclick = null;
+      resolve(ok);
+    };
+    el('challengeQuestion').textContent = challenge.question;
+    options.innerHTML = '';
+    for (const option of challenge.options) {
+      const choice = document.createElement('button');
+      choice.className = 'btn btn-accent';
+      choice.textContent = option;
+      choice.onclick = () => finish(verifyChallenge(challenge, option));
+      options.appendChild(choice);
+    }
+    button('challengeCancel').onclick = () => finish(false);
+    show('challengeDialog', true);
+    (options.firstElementChild as HTMLElement).focus();
+  });
+}
+
+async function askCode(): Promise<boolean> {
+  const field = input('totpInput');
+  field.value = '';
+  const code = await runDialog<string | null>('totpDialog', 'totpSubmit', 'totpCancel', 'totpInput',
+    () => /^\d{6}$/.test(field.value.trim()) ? field.value.trim() : undefined, null);
+  return code !== null && lastSongHash !== null && verifyTOTP(lastSongHash, code);
+}
+
+/** Extra steps chosen when the key was made. Returns what went wrong, or null if all passed. */
+async function runExtraSteps(credential: MusikeyCredential, song: MusikeySong): Promise<string | null> {
+  if (credential.mfa?.challengeResponse) {
     const challenge = generateChallenge(song);
     if (challenge) {
-      // Play fragment
-      const fragSong: MusikeySong = {
-        events: challenge.fragment,
-        eventCount: challenge.fragment.length,
-        totalDuration: 0,
-        scale: song.scale,
-        rootNote: song.rootNote,
-        tempo: song.tempo,
-        entropyBits: 0,
-      };
-      const fragPlayer = new MusikeyPlayer();
-      fragPlayer.play(fragSong);
-      const ok = await showChallengeDialog(challenge);
-      fragPlayer.stop();
-      if (!ok) {
-        setStatus('Challenge-response failed', '#ff6b6b');
-        return false;
-      }
+      const start = challenge.fragment[0].timestamp;
+      const events = challenge.fragment.map(e => ({ ...e, timestamp: e.timestamp - start }));
+      const last = events[events.length - 1];
+      const fragmentPlayer = new MusikeyPlayer();
+      fragmentPlayer.play({ ...song, events, eventCount: events.length, totalDuration: last.timestamp + last.duration });
+      const ok = await askSongQuestion(challenge);
+      fragmentPlayer.stop();
+      if (!ok) return "That wasn't the right answer about your song, so you're not signed in.";
     }
   }
-
-  // TOTP
-  if (mfa.totp) {
-    // Compute song hash for TOTP
-    await showFingerprint(song, fingerprintCanvas, fingerprintCtx);
-    const ok = await showTotpDialog();
-    if (!ok) {
-      setStatus('TOTP verification failed', '#ff6b6b');
-      return false;
-    }
+  if (credential.mfa?.totp && !(await askCode())) {
+    return "That code wasn't right, so you're not signed in.";
   }
-
-  return true;
-}
-
-async function doEnroll(): Promise<void> {
-  if (midiMode) {
-    setStatus('In MIDI mode — use Record to capture your melody', '#ff6b6b');
-    return;
-  }
-  const username = usernameInput.value.trim();
-  const passphrase = passphraseInput.value;
-  if (!username || !passphrase) {
-    setStatus('Enter username and passphrase', '#ff6b6b');
-    return;
-  }
-
-  // Passphrase strength check
-  const strength = checkPassphraseStrength(passphrase);
-  if (!strength.ok) {
-    setStatus('Passphrase too weak — need 12+ chars, 3+ categories', '#ff6b6b');
-    return;
-  }
-
-  state = 'enrolling';
-  setStatus('Generating musical composition...', '#e94560');
-  setButtonsEnabled(false);
-  randomize();
-
-  await new Promise(r => setTimeout(r, 300));
-
-  config.songLength = parseInt(lengthSlider.value);
-  config.preferredScale = parseInt(scaleSelect.value) as MusikeyScale;
-  const song = generateSong(config);
-
-  const a = analyze(song, config.musicalityThreshold);
-  if (!a.isValidMusic) {
-    setStatus('Generated song failed musicality check, retrying...', '#ff6b6b');
-    state = 'idle';
-    setButtonsEnabled(true);
-    return;
-  }
-
-  setStatus('PBKDF2 → Argon2id → double AES-256-GCM...', '#e94560');
-  await new Promise(r => setTimeout(r, 100));
-
-  const { scrambled, error } = await scramble(song, passphrase, config.scrambleIterations);
-  if (error !== MusikeyError.OK) {
-    setStatus('Encryption failed', '#ff6b6b');
-    shakeFailure();
-    state = 'failure';
-    setButtonsEnabled(true);
-    return;
-  }
-
-  // Build MFA config from checkboxes
-  const mfaConfig: any = {};
-  if (mfaChallengeCheck.checked) mfaConfig.challengeResponse = true;
-  if (mfaTotpCheck.checked) mfaConfig.totp = true;
-  const hasMfa = Object.keys(mfaConfig).length > 0;
-
-  const credential: MusikeyCredential = {
-    userId: username,
-    scrambledSong: scrambled,
-    scale: song.scale,
-    rootNote: song.rootNote,
-    createdTimestamp: Date.now(),
-    lastAuthTimestamp: 0,
-    lastFailedTimestamp: 0,
-    authAttempts: 0,
-    failedAttempts: 0,
-    locked: false,
-    version: 3,
-    integrityHash: '',
-    keyVersion: 1,
-    authLevel: getAuthLevel(),
-    mfa: hasMfa ? mfaConfig : undefined,
-  };
-
-  // ZKP commitment
-  const songBuf = new ArrayBuffer(song.eventCount * 6);
-  const songView = new DataView(songBuf);
-  for (let i = 0; i < song.eventCount; i++) {
-    const off = i * 6;
-    songView.setUint8(off, song.events[i].note);
-    songView.setUint8(off + 1, song.events[i].velocity);
-    songView.setUint16(off + 2, song.events[i].duration, true);
-    songView.setUint16(off + 4, song.events[i].timestamp, true);
-  }
-  const songHashBuf = await crypto.subtle.digest('SHA-256', songBuf);
-  credential.zkpCommitment = await createCommitment(songHashBuf);
-
-  // WebAuthn registration: generate ECDSA P-256 key pair
-  setStatus('Generating ECDSA P-256 key pair...', '#e94560');
-  try {
-    const challenge = webauthnChallenge();
-    const { webauthnCredential } = await webauthnRegister(
-      {
-        rp: { id: 'musikey.local', name: 'MusiKey' },
-        user: { id: username, name: username, displayName: username },
-        challenge,
-        pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
-        attestation: 'direct',
-      },
-      passphrase,
-      config.scrambleIterations
-    );
-    credential.webauthn = webauthnCredential;
-    credential.mfa = { ...credential.mfa, webauthnSignature: true };
-  } catch {
-    // WebAuthn registration failed — continue without it
-  }
-
-  // Audit log: registration event
-  const auditEntry = await createAuditEntry(
-    'registration',
-    credential.webauthn?.rpId || 'musikey.local',
-    credential.webauthn?.credentialId || username,
-    username,
-    0,
-    'Initial enrollment'
-  );
-  appendAuditEntry(credential, auditEntry);
-
-  credential.integrityHash = await computeIntegrityHash(credential);
-
-  await window.musikeyStore.saveCredential(credential);
-  await refreshUserList();
-
-  lastSong = song;
-  setAnalysis(a);
-  entropyEl.textContent = String(song.entropyBits);
-  attemptsEl.textContent = '0 / ' + config.maxFailedAttempts;
-
-  // Show fingerprint
-  await showFingerprint(song, fingerprintCanvas, fingerprintCtx);
-
-  // Start TOTP display if enabled
-  if (mfaTotpCheck.checked && lastSongHash) {
-    startTotpDisplay();
-    mfaSection.style.display = '';
-  }
-
-  setStatus(`Enrolled "${username}" — PBKDF2+Argon2id cascaded + double AES-GCM`, '#4ecca3');
-  pulseSuccess();
-  state = 'success';
-  setButtonsEnabled(true);
-
-  // Clear passphrase from input
-  passphraseInput.value = '';
-  updateStrengthMeter();
-  scheduleSongClear();
-
-  playCurrentSong();
+  return null;
 }
 
 async function doAuthenticate(): Promise<void> {
-  const username = usernameInput.value.trim() || userListEl.value;
-  const passphrase = passphraseInput.value;
-  if (!username || !passphrase) {
-    setStatus('Enter username and passphrase', '#ff6b6b');
+  if (busy || cooldownInterval) return;
+  const name = selectedKey();
+  const passphrase = input('signinPass').value;
+  if (!name) return;
+  if (!passphrase) {
+    setStatus('Type your passphrase first.', 'error');
+    input('signinPass').focus();
     return;
   }
 
-  state = 'authenticating';
-  setStatus('Retrieving credential...', '#e94560');
-  setButtonsEnabled(false);
+  setBusy(true);
+  hideSong();
+  let after: () => void;
+  try {
+    after = await authenticate(name, passphrase);
+  } catch {
+    after = () => setStatus('Something went wrong while signing in. Please try again.', 'error');
+  }
+  input('signinPass').value = '';
+  setBusy(false);
+  after();
+}
 
-  const credential = await window.musikeyStore.getCredential(username);
-  if (!credential) {
-    setStatus(`User "${username}" not found`, '#ff6b6b');
+/** Runs every sign-in check in order. Returns what to show once the form is usable again. */
+async function authenticate(name: string, passphrase: string): Promise<() => void> {
+  const fail = (message: string) => {
     shakeFailure();
-    state = 'idle';
-    setButtonsEnabled(true);
-    return;
-  }
+    return () => setStatus(message, 'error');
+  };
 
-  if (credential.locked) {
-    setStatus(`Account "${username}" is locked`, '#ff6b6b');
-    state = 'locked';
-    setButtonsEnabled(true);
-    attemptsEl.textContent = `${credential.failedAttempts} / ${config.maxFailedAttempts} (LOCKED)`;
-    passphraseInput.value = '';
-    updateStrengthMeter();
-    return;
-  }
+  const credential = await window.musikeyStore.getCredential(name);
+  if (!credential) return fail(`MusiKey couldn't find the key "${name}".`);
+  if (credential.locked) return fail(lockedMessage(name));
 
-  // Rate limiting check
   const cooldown = getCooldownRemaining(credential);
   if (cooldown > 0) {
-    startCooldownTimer(cooldown);
-    passphraseInput.value = '';
-    updateStrengthMeter();
-    return;
+    return () => startCooldown(cooldown, 'Too soon after a wrong passphrase.', config.maxFailedAttempts - credential.failedAttempts);
+  }
+  if (!(await verifyIntegrity(credential))) {
+    return fail('This key has been changed or damaged, so MusiKey won\'t open it. If you have a backup, restore it.');
   }
 
-  // Integrity check
-  const integrityOk = await verifyIntegrity(credential);
-  if (!integrityOk) {
-    setStatus('Credential integrity check failed — possible tampering', '#ff6b6b');
-    shakeFailure();
-    state = 'failure';
-    setButtonsEnabled(true);
-    passphraseInput.value = '';
-    updateStrengthMeter();
-    return;
-  }
-
-  setStatus('Cascaded KDF + double-layer decrypt...', '#e94560');
+  setStatus('Unlocking your song. This takes a few seconds.', 'busy');
   randomize();
-  await new Promise(r => setTimeout(r, 200));
+  await new Promise(r => setTimeout(r, 100));
 
   credential.authAttempts++;
-
   const { song, error } = await descramble(credential.scrambledSong, passphrase);
-
-  if (error !== MusikeyError.OK || !song) {
-    credential.failedAttempts++;
-    credential.lastFailedTimestamp = Date.now();
-    if (credential.failedAttempts >= config.maxFailedAttempts) {
-      credential.locked = true;
-      // Self-destruct: permanently wipe the credential after max failures
-      (credential as any)._selfDestruct = true;
-      await window.musikeyStore.saveCredential(credential);
-      await refreshUserList();
-      attemptsEl.textContent = `DESTROYED`;
-      setStatus(`Credential "${username}" self-destructed — permanently wiped`, '#ff6b6b');
-      shakeFailure();
-      state = 'locked';
-      setButtonsEnabled(true);
-      passphraseInput.value = '';
-      updateStrengthMeter();
-      return;
-    }
-    await window.musikeyStore.saveCredential(credential);
-    attemptsEl.textContent = `${credential.failedAttempts} / ${config.maxFailedAttempts}`;
-    setStatus('Authentication failed — wrong passphrase', '#ff6b6b');
-    shakeFailure();
-    state = 'failure';
-    setButtonsEnabled(true);
-    passphraseInput.value = '';
-    updateStrengthMeter();
-
-    // Start cooldown
-    const nextCooldown = Math.pow(2, Math.min(credential.failedAttempts, 5));
-    startCooldownTimer(nextCooldown);
-    return;
-  }
+  if (error !== MusikeyError.OK || !song) return recordFailure(credential, "That passphrase isn't right.");
 
   // Restore song metadata from credential
   song.scale = credential.scale;
   song.rootNote = credential.rootNote;
   song.entropyBits = calculateEntropy(song);
 
-  // Progressive auth: Level 1 (BASIC) skips musicality check
+  // Basic level skips the musicality check
   const authLevel = credential.authLevel || AuthLevel.STANDARD;
-  const a = analyze(song, config.musicalityThreshold);
-  if (authLevel >= AuthLevel.STANDARD && !a.isValidMusic) {
-    credential.failedAttempts++;
-    credential.lastFailedTimestamp = Date.now();
-    if (credential.failedAttempts >= config.maxFailedAttempts) {
-      credential.locked = true;
-      (credential as any)._selfDestruct = true;
-      await window.musikeyStore.saveCredential(credential);
-      await refreshUserList();
-      attemptsEl.textContent = 'DESTROYED';
-      setStatus(`Credential "${username}" self-destructed`, '#ff6b6b');
-      shakeFailure();
-      state = 'locked';
-      setButtonsEnabled(true);
-      passphraseInput.value = '';
-      updateStrengthMeter();
-      return;
-    }
-    await window.musikeyStore.saveCredential(credential);
-    attemptsEl.textContent = `${credential.failedAttempts} / ${config.maxFailedAttempts}`;
-    setStatus('Musicality verification failed', '#ff6b6b');
-    shakeFailure();
-    state = 'failure';
-    setButtonsEnabled(true);
-    passphraseInput.value = '';
-    updateStrengthMeter();
-    return;
+  const analysis = analyze(song, config.musicalityThreshold);
+  if (authLevel >= AuthLevel.STANDARD && !analysis.isValidMusic) {
+    return recordFailure(credential, "The song in this key didn't pass its check.");
   }
 
-  // Success — key rotation: re-encrypt with fresh salt + Argon2id
+  // Key rotation: re-encrypt with fresh salt + Argon2id for forward secrecy
   credential.failedAttempts = 0;
   credential.lastAuthTimestamp = Date.now();
-
   const needsMigration = !credential.scrambledSong.kdfType || credential.scrambledSong.kdfType === 'pbkdf2-scrypt';
-  { // Always rotate keys for forward secrecy
-    const { scrambled: rotated, error: reErr } = await reencrypt(song, passphrase, config.scrambleIterations);
-    if (reErr === MusikeyError.OK) {
-      credential.scrambledSong = rotated;
-      credential.keyVersion = (credential.keyVersion || 0) + 1;
-      if (needsMigration) {
-        credential.version = 3;
-      }
-      credential.integrityHash = await computeIntegrityHash(credential);
-    }
+  const { scrambled: rotated, error: rotateError } = await reencrypt(song, passphrase, config.scrambleIterations);
+  if (rotateError === MusikeyError.OK) {
+    credential.scrambledSong = rotated;
+    credential.keyVersion = (credential.keyVersion || 0) + 1;
+    if (needsMigration) credential.version = 3;
+    credential.integrityHash = await computeIntegrityHash(credential);
   }
 
-  lastSong = song;
-  setAnalysis(a);
-  entropyEl.textContent = String(song.entropyBits);
-  attemptsEl.textContent = `0 / ${config.maxFailedAttempts}`;
-
-  // Show fingerprint
-  await showFingerprint(song, fingerprintCanvas, fingerprintCtx);
-
-  // Progressive auth: Level 3 (HIGH) requires fingerprint visual confirmation
+  // High level: the user confirms the picture
+  await drawPicture(song, canvas('fingerprintDialogCanvas'));
   if (authLevel >= AuthLevel.HIGH) {
-    const fpOk = await showFingerprintConfirmDialog(song);
-    if (!fpOk) {
-      setStatus('Fingerprint confirmation rejected', '#ff6b6b');
-      shakeFailure();
-      state = 'failure';
-      setButtonsEnabled(true);
-      passphraseInput.value = '';
-      updateStrengthMeter();
-      return;
-    }
+    const matches = await runDialog('fingerprintDialog', 'fpConfirm', 'fpDeny', 'fpDeny', () => true, false);
+    if (!matches) return fail("You said the picture didn't match, so you're not signed in.");
   }
 
-  // MFA checks (challenge-response, TOTP)
-  const mfaOk = await runMfaChecks(credential, song);
-  if (!mfaOk) {
-    shakeFailure();
-    state = 'failure';
-    setButtonsEnabled(true);
-    passphraseInput.value = '';
-    updateStrengthMeter();
-    return;
-  }
+  const extraProblem = await runExtraSteps(credential, song);
+  if (extraProblem) return fail(extraProblem);
 
   // ZKP verification
-  if (credential.zkpCommitment) {
-    const songBuf = new ArrayBuffer(song.eventCount * 6);
-    const sv = new DataView(songBuf);
-    for (let i = 0; i < song.eventCount; i++) {
-      const off = i * 6;
-      sv.setUint8(off, song.events[i].note);
-      sv.setUint8(off + 1, song.events[i].velocity);
-      sv.setUint16(off + 2, song.events[i].duration, true);
-      sv.setUint16(off + 4, song.events[i].timestamp, true);
-    }
-    const hashBuf = await crypto.subtle.digest('SHA-256', songBuf);
-    const zkpOk = await verifyCommitment(hashBuf, credential.zkpCommitment);
-    if (!zkpOk) {
-      setStatus('ZKP commitment verification failed', '#ff6b6b');
-      shakeFailure();
-      state = 'failure';
-      setButtonsEnabled(true);
-      passphraseInput.value = '';
-      updateStrengthMeter();
-      return;
-    }
+  if (credential.zkpCommitment && !(await verifyCommitment(await hashSong(song), credential.zkpCommitment))) {
+    return fail("The song doesn't match this key, so you're not signed in.");
   }
 
   // WebAuthn assertion: ECDSA signature verification
   let cloneWarning = false;
   if (credential.webauthn) {
+    const signatureProblem = "This key's signature check failed, so you're not signed in.";
     try {
       const challenge = webauthnChallenge();
-      const { response: assertionResp } = await webauthnAuthenticate(
+      const { response } = await webauthnAuthenticate(
         { rpId: credential.webauthn.rpId, challenge },
-        credential.webauthn,
-        passphrase,
-        config.scrambleIterations
+        credential.webauthn, passphrase, config.scrambleIterations
+      );
+      const result = await verifyAssertion(
+        response, credential.webauthn.publicKeyJwk, challenge,
+        credential.webauthn.rpId, credential.webauthn.signCount
       );
 
-      const verifyResult = await verifyAssertion(
-        assertionResp,
-        credential.webauthn.publicKeyJwk,
-        challenge,
-        credential.webauthn.rpId,
-        credential.webauthn.signCount
-      );
-
-      if (!verifyResult.verified) {
-        setStatus('WebAuthn signature verification failed', '#ff6b6b');
-        shakeFailure();
-        state = 'failure';
-        setButtonsEnabled(true);
-        passphraseInput.value = '';
-        updateStrengthMeter();
-        // Audit: auth failure
-        const failEntry = await createAuditEntry(
+      if (!result.verified) {
+        appendAuditEntry(credential, await createAuditEntry(
           'auth_failure', credential.webauthn.rpId, credential.webauthn.credentialId,
-          username, credential.webauthn.signCount, 'ECDSA signature verification failed',
+          name, credential.webauthn.signCount, 'ECDSA signature verification failed',
           credential.auditLog
-        );
-        appendAuditEntry(credential, failEntry);
+        ));
         credential.integrityHash = await computeIntegrityHash(credential);
         await window.musikeyStore.saveCredential(credential);
-        return;
+        return fail(signatureProblem);
       }
 
-      cloneWarning = verifyResult.cloneWarning;
-      credential.webauthn.signCount = verifyResult.newSignCount;
-
-      // Re-encrypt private key with fresh salt (forward secrecy)
+      cloneWarning = result.cloneWarning;
+      credential.webauthn.signCount = result.newSignCount;
       try {
-        credential.webauthn = await reencryptPrivateKey(
-          credential.webauthn, passphrase, config.scrambleIterations
-        );
+        credential.webauthn = await reencryptPrivateKey(credential.webauthn, passphrase, config.scrambleIterations);
       } catch {
         // Private key re-encryption failed — keep existing encryption
       }
-
       if (cloneWarning) {
-        const cloneEntry = await createAuditEntry(
+        appendAuditEntry(credential, await createAuditEntry(
           'counter_mismatch', credential.webauthn.rpId, credential.webauthn.credentialId,
-          username, verifyResult.newSignCount, 'Possible credential clone detected',
-          credential.auditLog
-        );
-        appendAuditEntry(credential, cloneEntry);
+          name, result.newSignCount, 'Possible credential clone detected', credential.auditLog
+        ));
       }
     } catch {
-      // WebAuthn assertion failed — treat as auth failure
-      setStatus('WebAuthn assertion failed', '#ff6b6b');
-      shakeFailure();
-      state = 'failure';
-      setButtonsEnabled(true);
-      passphraseInput.value = '';
-      updateStrengthMeter();
+      return fail(signatureProblem);
+    }
+  }
+
+  for (const [action, detail] of [
+    ['authentication', `Key rotation v${credential.keyVersion}`],
+    ['key_rotation', `Rotated to keyVersion ${credential.keyVersion}`],
+  ] as const) {
+    appendAuditEntry(credential, await createAuditEntry(
+      action,
+      credential.webauthn?.rpId || 'musikey.local',
+      credential.webauthn?.credentialId || name,
+      name, credential.webauthn?.signCount, detail, credential.auditLog
+    ));
+  }
+  credential.integrityHash = await computeIntegrityHash(credential);
+  await window.musikeyStore.saveCredential(credential);
+
+  await openSong(name, song, analysis);
+  if (credential.mfa?.totp) startTotpDisplay(name);
+  else stopTotpDisplay();
+  pulseSuccess();
+  return () => cloneWarning
+    ? setStatus(`You're signed in as "${name}", but this key may have been copied and used somewhere else.`, 'warn')
+    : setStatus(`You're signed in as "${name}".`, 'ok');
+}
+
+// --- Backups and key settings ---
+
+async function saveFile(suggestedName: string, data: string, done: string): Promise<void> {
+  const filePath = await window.musikeyStore.showSaveDialog(suggestedName);
+  if (!filePath) {
+    setStatus('Backup cancelled.');
+    return;
+  }
+  const ok = await window.musikeyStore.writeFile(filePath, data);
+  if (ok) setStatus(done, 'ok');
+  else setStatus("The backup couldn't be saved there. Try a different folder.", 'error');
+}
+
+async function doExport(): Promise<void> {
+  const name = selectedKey();
+  const json = await window.musikeyStore.exportCredential(name);
+  if (!json) {
+    setStatus(`MusiKey couldn't find the key "${name}".`, 'error');
+    return;
+  }
+  await saveFile(`${name}.musikey`, json, `"${name}" is backed up. You'll still need its passphrase to use it.`);
+}
+
+async function doBackupAll(): Promise<void> {
+  const users = await window.musikeyStore.listUsers();
+  const password = await askPassphrase('Choose a backup password', "You'll need this password to restore the backup.");
+  if (!password) return;
+  const again = await askPassphrase('Type the backup password again', 'This makes sure there are no typing mistakes.');
+  if (!again) return;
+  if (again !== password) {
+    setStatus("The two backup passwords didn't match. Nothing was saved.", 'error');
+    return;
+  }
+
+  setStatus('Preparing your backup.', 'busy');
+  const credentials: any[] = [];
+  for (const user of users) {
+    const json = await window.musikeyStore.exportCredential(user);
+    if (json) credentials.push(JSON.parse(json));
+  }
+  const bundle = await createSyncBundle(credentials, password);
+  await saveFile('musikey-backup.musikey', bundle, `Backed up ${credentials.length} ${credentials.length === 1 ? 'key' : 'keys'}.`);
+}
+
+/** Restore either kind of backup: one key, or a password-protected file of keys. */
+async function doRestore(): Promise<void> {
+  const text = await window.musikeyStore.showOpenDialog();
+  if (!text) return;
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = null;
+  }
+  let credentials: any[];
+  if (typeof parsed?.data === 'string' && typeof parsed?.integrityHash === 'string') {
+    const password = await askPassphrase('Enter the backup password', "It's the one you chose when you made this backup.");
+    if (!password) return;
+    setStatus('Opening your backup.', 'busy');
+    const result = await importSyncBundle(text, password);
+    if (!result.credentials) {
+      setStatus("The backup couldn't be opened. Check the password and try again.", 'error');
+      return;
+    }
+    credentials = result.credentials;
+  } else if (typeof parsed?.userId === 'string') {
+    credentials = [parsed];
+  } else {
+    setStatus("That file isn't a MusiKey backup.", 'error');
+    return;
+  }
+
+  const existing = await window.musikeyStore.listUsers();
+  const replacing = credentials.map(c => c?.userId).filter(id => existing.includes(id));
+  if (replacing.length > 0) {
+    const ok = await askConfirm(
+      'Replace existing keys?',
+      `You already have: ${replacing.join(', ')}. Restoring replaces them with the versions in the backup.`,
+      'Replace');
+    if (!ok) {
+      setStatus('Nothing was restored.');
       return;
     }
   }
 
-  // Audit log: successful authentication
-  const authEntry = await createAuditEntry(
-    'authentication',
-    credential.webauthn?.rpId || 'musikey.local',
-    credential.webauthn?.credentialId || username,
-    username,
-    credential.webauthn?.signCount,
-    `Key rotation v${credential.keyVersion}`,
-    credential.auditLog
-  );
-  appendAuditEntry(credential, authEntry);
-
-  // Key rotation audit entry
-  const rotateEntry = await createAuditEntry(
-    'key_rotation',
-    credential.webauthn?.rpId || 'musikey.local',
-    credential.webauthn?.credentialId || username,
-    username,
-    credential.webauthn?.signCount,
-    `Rotated to keyVersion ${credential.keyVersion}`,
-    credential.auditLog
-  );
-  appendAuditEntry(credential, rotateEntry);
-
-  credential.integrityHash = await computeIntegrityHash(credential);
-  await window.musikeyStore.saveCredential(credential);
-
-  const migrated = needsMigration ? ' (migrated to Argon2id)' : '';
-  const cloneMsg = cloneWarning ? ' [CLONE WARNING]' : '';
-  setStatus(`Authenticated "${username}" successfully!${migrated}${cloneMsg}`, cloneWarning ? '#ff6b6b' : '#4ecca3');
-  pulseSuccess();
-  state = 'success';
-  setButtonsEnabled(true);
-
-  passphraseInput.value = '';
-  updateStrengthMeter();
-  scheduleSongClear();
-
-  // Show auth overlay with song playback
-  showAuthOverlay(username, song);
-  playCurrentSong();
-
-  // Show TOTP display if enabled
-  if (credential.mfa?.totp && lastSongHash) {
-    mfaSection.style.display = '';
-    startTotpDisplay();
+  let restored = 0;
+  for (const credential of credentials) {
+    if (await window.musikeyStore.importCredential(JSON.stringify(credential))) restored++;
   }
-}
-
-function playCurrentSong(): void {
-  if (!lastSong) {
-    setStatus('No song to play', '#ff6b6b');
-    return;
-  }
-
-  if (player.isPlaying) {
-    player.stop();
-    resetPiano();
-    resetVisualizer();
-    playBtn.textContent = 'Play';
-    state = 'idle';
-    return;
-  }
-
-  state = 'playing';
-  playBtn.textContent = 'Stop';
-
-  player.onNote = (_idx, event) => {
-    highlightNote(event.note);
-    triggerNote(event.note, event.velocity);
-  };
-
-  player.onComplete = () => {
-    playBtn.textContent = 'Play';
-    state = 'idle';
-  };
-
-  player.play(lastSong);
-}
-
-async function showAuditDialog(): Promise<void> {
-  const username = usernameInput.value.trim() || userListEl.value;
-  if (!username) {
-    setStatus('Select a user to view audit log', '#ff6b6b');
-    return;
-  }
-  const credential = await window.musikeyStore.getCredential(username);
-  if (!credential || !credential.auditLog || credential.auditLog.length === 0) {
-    setStatus('No audit log for this user', '#ff6b6b');
-    return;
-  }
-
-  const summary = await getAuditSummary(credential.auditLog);
-  const entries = credential.auditLog.slice(-20).reverse();
-
-  const dialog = document.getElementById('auditDialog') as HTMLElement;
-  const content = document.getElementById('auditContent') as HTMLElement;
-
-  let html = `<div style="font-size:11px;color:#888;margin-bottom:8px;">
-    Chain: <span style="color:${summary.chainValid ? '#4ecca3' : '#ff6b6b'}">${summary.chainValid ? 'VALID' : 'BROKEN'}</span> |
-    Auths: ${summary.totalAuths} | Failures: ${summary.totalFailures} |
-    Sign count: ${credential.webauthn?.signCount ?? 'N/A'} |
-    Clone warnings: ${summary.cloneWarnings}
-  </div>`;
-
-  for (const entry of entries) {
-    const date = new Date(entry.timestamp).toLocaleString();
-    const color = entry.action === 'authentication' ? '#4ecca3' :
-                  entry.action === 'auth_failure' ? '#ff6b6b' :
-                  entry.action === 'counter_mismatch' ? '#ff6b6b' :
-                  entry.action === 'registration' ? '#e94560' : '#888';
-    html += `<div style="margin-bottom:4px;font-size:11px;">
-      <span style="color:${color};font-weight:600;">${escapeHtml(entry.action)}</span>
-      <span style="color:#666;margin-left:6px;">${escapeHtml(date)}</span>
-      ${entry.signCount !== undefined ? `<span style="color:#666;margin-left:6px;">sig#${entry.signCount}</span>` : ''}
-      ${entry.detail ? `<div style="color:#555;font-size:10px;margin-left:8px;">${escapeHtml(entry.detail)}</div>` : ''}
-    </div>`;
-  }
-
-  content.innerHTML = html;
-  dialog.style.display = 'flex';
-
-  return new Promise(resolve => {
-    const closeBtn = document.getElementById('auditClose') as HTMLButtonElement;
-    const handler = () => {
-      dialog.style.display = 'none';
-      closeBtn.removeEventListener('click', handler);
-      resolve();
-    };
-    closeBtn.addEventListener('click', handler);
-  });
-}
-
-async function doExport(): Promise<void> {
-  const username = usernameInput.value.trim() || userListEl.value;
-  if (!username) {
-    setStatus('Select a user to export', '#ff6b6b');
-    return;
-  }
-  const json = await window.musikeyStore.exportCredential(username);
-  if (!json) {
-    setStatus('No credential found', '#ff6b6b');
-    return;
-  }
-  const filePath = await window.musikeyStore.showSaveDialog(`${username}.musikey`);
-  if (!filePath) return;
-  await window.musikeyStore.writeFile(filePath, json);
-  setStatus(`Credential exported for "${username}"`, '#4ecca3');
-}
-
-async function doImport(): Promise<void> {
-  const json = await window.musikeyStore.showOpenDialog();
-  if (!json) return;
-  const ok = await window.musikeyStore.importCredential(json);
-  if (ok) {
-    await refreshUserList();
-    setStatus('Credential imported successfully', '#4ecca3');
-  } else {
-    setStatus('Invalid credential file', '#ff6b6b');
-  }
-}
-
-async function doSyncExport(): Promise<void> {
-  const users = await window.musikeyStore.listUsers();
-  if (users.length === 0) {
-    setStatus('No credentials to export', '#ff6b6b');
-    return;
-  }
-
-  const passphrase = await showSyncDialog('Sync Export', 'Enter a passphrase to encrypt the sync bundle:');
-  if (!passphrase) return;
-
-  setStatus('Creating encrypted sync bundle...', '#e94560');
-  const credentials: any[] = [];
-  for (const u of users) {
-    const cred = await window.musikeyStore.exportCredential(u);
-    if (cred) credentials.push(JSON.parse(cred));
-  }
-
-  const bundle = await createSyncBundle(credentials, passphrase);
-  const filePath = await window.musikeyStore.showSaveDialog('musikey-sync.json');
-  if (!filePath) return;
-
-  await window.musikeyStore.writeFile(filePath, bundle);
-  setStatus(`Sync bundle exported (${credentials.length} credentials)`, '#4ecca3');
-}
-
-async function doSyncImport(): Promise<void> {
-  const json = await window.musikeyStore.showOpenDialog();
-  if (!json) return;
-
-  const passphrase = await showSyncDialog('Sync Import', 'Enter the sync bundle passphrase:');
-  if (!passphrase) return;
-
-  setStatus('Decrypting sync bundle...', '#e94560');
-  const { credentials, error } = await importSyncBundle(json, passphrase);
-  if (error || !credentials) {
-    setStatus(error || 'Import failed', '#ff6b6b');
-    return;
-  }
-
-  let imported = 0;
-  for (const cred of credentials) {
-    const ok = await window.musikeyStore.importCredential(JSON.stringify(cred));
-    if (ok) imported++;
-  }
-
-  await refreshUserList();
-  setStatus(`Sync import: ${imported}/${credentials.length} credentials restored`, '#4ecca3');
+  await refreshUserList(credentials[0]?.userId);
+  if (restored === credentials.length) setStatus(`Restored ${restored} ${restored === 1 ? 'key' : 'keys'}.`, 'ok');
+  else setStatus(`Restored ${restored} of ${credentials.length} keys. The others were damaged.`, 'warn');
 }
 
 async function doDelete(): Promise<void> {
-  const username = usernameInput.value.trim() || userListEl.value;
-  if (!username) {
-    setStatus('Select a user to delete', '#ff6b6b');
-    return;
-  }
-  await window.musikeyStore.deleteCredential(username);
+  const name = selectedKey();
+  const ok = await askConfirm(
+    `Delete "${name}"?`,
+    "This removes the key and its connected apps and websites from this computer. Without a backup, you can't get it back.",
+    'Delete key');
+  if (!ok) return;
+  await window.musikeyStore.deleteCredential(name);
+  hideSong();
+  stopTotpDisplay();
   await refreshUserList();
-  setStatus(`Deleted "${username}"`, '#4ecca3');
-  attemptsEl.textContent = '-';
-  setAnalysis(null);
-  entropyEl.textContent = '-';
+  setStatus(`"${name}" was deleted.`);
 }
 
-function setButtonsEnabled(enabled: boolean): void {
-  enrollBtn.disabled = !enabled;
-  authBtn.disabled = !enabled;
-  midiBtn.disabled = !enabled;
-  exportBtn.disabled = !enabled;
-  importBtn.disabled = !enabled;
-  deleteBtn.disabled = !enabled;
-  syncExportBtn.disabled = !enabled;
-  syncImportBtn.disabled = !enabled;
+async function showActivity(): Promise<void> {
+  const name = selectedKey();
+  const credential = await window.musikeyStore.getCredential(name);
+  const log = credential?.auditLog || [];
+  const summary = await getAuditSummary(log);
+  const content = el('auditContent');
+  content.innerHTML = '';
+  el('auditTitle').textContent = `Activity for ${name}`;
+
+  const addRow = (text: string, time: string, bad: boolean) => {
+    const row = document.createElement('div');
+    row.className = bad ? 'audit-row bad' : 'audit-row';
+    const label = document.createElement('span');
+    label.textContent = text;
+    const when = document.createElement('time');
+    when.textContent = time;
+    row.append(label, when);
+    content.appendChild(row);
+  };
+  if (!summary.chainValid) addRow('Warning: this history has been changed or damaged', '', true);
+  // key_rotation happens on every sign-in, so it would only repeat the row above it
+  const entries = log.filter(entry => entry.action !== 'key_rotation').slice(-20).reverse();
+  for (const entry of entries) {
+    const service = entry.action.startsWith('service_') ? `: ${entry.rpId}` : '';
+    addRow((ACTIVITY_LABELS[entry.action] || entry.action) + service,
+      new Date(entry.timestamp).toLocaleString(),
+      entry.action === 'auth_failure' || entry.action === 'counter_mismatch');
+  }
+  if (entries.length === 0) addRow('Nothing recorded yet', '', false);
+  await runDialog('auditDialog', 'auditClose', 'auditClose', 'auditClose', () => true, true);
+}
+
+// --- Connected apps and websites ---
+
+async function loadServices(): Promise<void> {
+  const name = selectedKey();
+  const services = name ? await window.musikeyStore.getServices(name) : [];
+  const list = el('serviceList');
+  list.innerHTML = '';
+  el('serviceBadge').textContent = String(services.length);
+  if (services.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'hint';
+    empty.textContent = 'Nothing connected yet. Apps and websites that support MusiKey can use this key to sign you in.';
+    list.appendChild(empty);
+  }
+
+  for (const service of services) {
+    const card = document.createElement('div');
+    card.className = 'service-card';
+    const info = document.createElement('div');
+    info.className = 'service-card-info';
+    const title = document.createElement('strong');
+    title.textContent = service.serviceName;
+    const detail = document.createElement('div');
+    detail.className = 'hint';
+    const last = service.lastAuthAt ? `last used ${new Date(service.lastAuthAt).toLocaleDateString()}` : 'not used yet';
+    detail.textContent = `${service.rpId}, ${last}`;
+    info.append(title, detail);
+
+    const test = document.createElement('button');
+    test.className = 'btn btn-quiet';
+    test.textContent = 'Test';
+    test.onclick = () => testService(service);
+    const remove = document.createElement('button');
+    remove.className = 'btn btn-danger';
+    remove.textContent = 'Remove';
+    remove.onclick = () => removeService(service);
+    card.append(info, test, remove);
+    list.appendChild(card);
+  }
+}
+
+async function logServiceEvent(name: string, action: 'service_auth' | 'service_register' | 'service_remove', rpId: string, id: string, signCount: number | undefined, detail: string): Promise<void> {
+  const credential = await window.musikeyStore.getCredential(name);
+  if (!credential) return;
+  appendAuditEntry(credential, await createAuditEntry(action, rpId, id, name, signCount, detail, credential.auditLog));
+  credential.integrityHash = await computeIntegrityHash(credential);
+  await window.musikeyStore.saveCredential(credential);
+}
+
+async function testService(service: any): Promise<void> {
+  if (busy) return;
+  const name = selectedKey();
+  const passphrase = await askPassphrase(`Test ${service.serviceName}`, `Type the passphrase for "${name}".`);
+  if (!passphrase) return;
+
+  setBusy(true);
+  setStatus(`Testing ${service.serviceName}.`, 'busy');
+  try {
+    // Create, sign and verify a challenge locally, as the service would
+    const challenge = generateProtocolChallenge(service.rpId);
+    const { assertion, newSignCount } = await signProtocolChallenge(challenge, service, passphrase, config.scrambleIterations);
+    const result = await verifyProtocolAssertion(
+      assertion, service.publicKeyJwk, challenge.challenge, service.rpId,
+      service.signCount, challenge.nonce, challenge.timestamp
+    );
+    service.signCount = newSignCount;
+    service.lastAuthAt = Date.now();
+    await window.musikeyStore.saveService(name, service);
+    await logServiceEvent(name, 'service_auth', service.rpId, service.credentialId, newSignCount,
+      `Test auth: ${service.serviceName} — ${result.verified ? 'PASS' : 'FAIL'}`);
+    await loadServices();
+    if (result.verified) setStatus(`Your key for ${service.serviceName} works. This test didn't contact ${service.rpId}.`, 'ok');
+    else setStatus(`The test for ${service.serviceName} failed. Try removing it and connecting it again.`, 'error');
+  } catch {
+    setStatus(`The test for ${service.serviceName} didn't work. Check your passphrase and try again.`, 'error');
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function removeService(service: any): Promise<void> {
+  if (busy) return;
+  const name = selectedKey();
+  const ok = await askConfirm(`Remove ${service.serviceName}?`,
+    "You won't be able to use this key to sign in there unless you connect it again.", 'Remove');
+  if (!ok) return;
+  await window.musikeyStore.removeService(name, service.serviceId);
+  await logServiceEvent(name, 'service_remove', service.rpId, service.serviceId, undefined, `Removed service: ${service.serviceName}`);
+  await loadServices();
+  setStatus(`${service.serviceName} was removed.`);
+}
+
+function setError(id: string, message: string): void {
+  el(id).textContent = message;
+  show(id, message !== '');
+}
+
+/** Open the connect dialog. When an app asked for it, `requestId` is answered with the outcome. */
+function openServiceDialog(request: any = {}, requestId: string | null = null): void {
+  const name = selectedKey();
+  if (requestId && !name) {
+    window.musikeyStore.sendProtocolRegisterResponse({ requestId, error: 'No key available' });
+    setStatus('An app asked to connect, but you need to create a key first.', 'warn');
+    return;
+  }
+  input('serviceRegName').value = request.serviceName || '';
+  input('serviceRegRpId').value = request.rpId || '';
+  input('serviceRegUserId').value = request.userId || '';
+  input('serviceRegEndpoint').value = request.endpoint || '';
+  textarea('serviceRegUri').value = '';
+  setError('serviceRegError', '');
+  el('regTitle').textContent = requestId
+    ? `${request.serviceName} wants to connect to "${name}"`
+    : 'Connect an app or website';
+
+  button('serviceRegCancel').onclick = () => {
+    show('serviceRegDialog', false);
+    if (requestId) window.musikeyStore.sendProtocolRegisterResponse({ requestId, error: 'denied' });
+  };
+  button('serviceRegSubmit').onclick = () => submitService(name, requestId);
+  show('serviceRegDialog', true);
+  input('serviceRegName').focus();
+}
+
+async function submitService(name: string, requestId: string | null): Promise<void> {
+  if (busy) return;
+  const link = textarea('serviceRegUri').value.trim();
+  let rpId = input('serviceRegRpId').value.trim();
+  let serviceName = input('serviceRegName').value.trim();
+  let serviceUser = input('serviceRegUserId').value.trim() || name;
+  let endpoint = input('serviceRegEndpoint').value.trim() || undefined;
+  if (link) {
+    const parsed = parseProtocolUri(link);
+    if (!parsed || parsed.type !== 'register' || !parsed.rpId) {
+      setError('serviceRegError', "That link isn't a MusiKey connect link.");
+      return;
+    }
+    rpId = parsed.rpId;
+    serviceName = parsed.serviceName || rpId;
+    serviceUser = parsed.userId || name;
+    endpoint = parsed.endpoint;
+  }
+  if (!rpId || !serviceName) {
+    setError('serviceRegError', 'Fill in the name and web address.');
+    return;
+  }
+  setError('serviceRegError', '');
+  const passphrase = await askPassphrase(`Connect ${serviceName}`, `Type the passphrase for "${name}".`);
+  if (!passphrase) return;
+
+  show('serviceRegDialog', false);
+  setBusy(true);
+  setStatus(`Connecting ${serviceName}.`, 'busy');
+  try {
+    const { registration } = await registerWithService(rpId, serviceName, serviceUser, passphrase, config.scrambleIterations, endpoint);
+    await window.musikeyStore.saveService(name, registration);
+    await logServiceEvent(name, 'service_register', rpId, registration.credentialId, 0, `Registered: ${serviceName}`);
+    if (requestId) {
+      window.musikeyStore.sendProtocolRegisterResponse({
+        requestId,
+        registration: {
+          protocol: 'musikey-v1',
+          type: 'registration',
+          rpId: registration.rpId,
+          userId: registration.userId,
+          publicKeyJwk: registration.publicKeyJwk,
+          credentialId: registration.credentialId,
+        },
+      });
+    }
+    await loadServices();
+    setStatus(`${serviceName} is connected. Use Test to check your passphrase works with it.`, 'ok');
+  } catch {
+    if (requestId) window.musikeyStore.sendProtocolRegisterResponse({ requestId, error: 'Registration failed' });
+    setStatus(`${serviceName} couldn't be connected. Please try again.`, 'error');
+  } finally {
+    setBusy(false);
+  }
+}
+
+/** Sign-in request: pasted by hand when `challenge` is null, otherwise sent by an app on this computer. */
+function openChallengeDialog(challenge: ProtocolChallenge | null, requestId: string | null): void {
+  const name = selectedKey();
+  if (requestId && !name) {
+    window.musikeyStore.sendProtocolChallengeResponse({ requestId, error: 'No key available' });
+    setStatus('An app asked you to sign in, but you need to create a key first.', 'warn');
+    return;
+  }
+  const approve = button('challengeApproveBtn');
+  const deny = button('challengeDenyBtn');
+  const link = textarea('manualChallengeUri');
+  link.value = '';
+  link.hidden = challenge !== null;
+  approve.hidden = false;
+  deny.textContent = challenge ? 'Deny' : 'Cancel';
+  setError('challengeError', '');
+  show('challengeResponseOutput', false);
+  el('challengeApprovalMsg').textContent = challenge ? `Sign in to ${challenge.rpId}?` : 'Answer a sign-in request';
+
+  const details = el('challengeDetails');
+  details.innerHTML = '';
+  const about = document.createElement('p');
+  about.textContent = challenge
+    ? `An app on this computer asked at ${new Date(challenge.timestamp * 1000).toLocaleTimeString()}. Only approve if you just tried to sign in. Your key "${name}" will be used.`
+    : `Your key "${name}" will be used.`;
+  details.appendChild(about);
+
+  let answered = false;
+  deny.onclick = () => {
+    show('serviceChallengeDialog', false);
+    if (requestId && !answered) window.musikeyStore.sendProtocolChallengeResponse({ requestId, error: 'denied' });
+  };
+  approve.onclick = async () => {
+    let request = challenge;
+    if (!request) {
+      const parsed = parseProtocolUri(link.value.trim());
+      if (!parsed || parsed.type !== 'auth') {
+        setError('challengeError', "That isn't a MusiKey sign-in link.");
+        return;
+      }
+      request = {
+        protocol: 'musikey-v1',
+        type: 'challenge',
+        rpId: parsed.rpId,
+        challenge: parsed.challenge || '',
+        nonce: parsed.nonce || '',
+        timestamp: Math.floor(Date.now() / 1000),
+        callback: parsed.callback,
+      };
+    }
+    approve.disabled = true;
+    try {
+      const assertion = await signRequest(name, request);
+      if (!assertion) return;
+      answered = true;
+      if (requestId) window.musikeyStore.sendProtocolChallengeResponse({ requestId, assertion });
+      setStatus(`Sign-in approved for ${request.rpId}.`, 'ok');
+      if (requestId) {
+        show('serviceChallengeDialog', false);
+      } else {
+        textarea('challengeResponseText').value = JSON.stringify(assertion, null, 2);
+        show('challengeResponseOutput', true);
+        approve.hidden = true;
+        deny.textContent = 'Close';
+      }
+    } finally {
+      approve.disabled = false;
+    }
+  };
+  show('serviceChallengeDialog', true);
+  (challenge ? deny : link).focus();
+}
+
+async function signRequest(name: string, request: ProtocolChallenge): Promise<any | null> {
+  setError('challengeError', '');
+  const services = await window.musikeyStore.getServices(name);
+  const service = services.find((s: any) => s.rpId === request.rpId);
+  if (!service) {
+    setError('challengeError', `"${name}" isn't connected to ${request.rpId}. Connect it first.`);
+    return null;
+  }
+  const passphrase = await askPassphrase(`Sign in to ${service.serviceName}`, `Type the passphrase for "${name}".`);
+  if (!passphrase) return null;
+  try {
+    const { assertion, newSignCount } = await signProtocolChallenge(request, service, passphrase, config.scrambleIterations);
+    service.signCount = newSignCount;
+    service.lastAuthAt = Date.now();
+    await window.musikeyStore.saveService(name, service);
+    await logServiceEvent(name, 'service_auth', request.rpId, service.credentialId, newSignCount, `Auth: ${service.serviceName}`);
+    await loadServices();
+    return assertion;
+  } catch {
+    setError('challengeError', "That didn't work. Check your passphrase and try again.");
+    return null;
+  }
+}
+
+// --- Start-up ---
+
+function openHelp(): void {
+  localStorage.setItem(HELP_SEEN_KEY, '1');
+  runDialog('helpDialog', 'helpClose', 'helpClose', 'helpClose', () => true, true);
 }
 
 function animate(): void {
   const now = performance.now();
   const delta = now - lastTime;
   lastTime = now;
-
   updatePiano(delta);
   updateVisualizer(delta);
-
-  pianoCtx.clearRect(0, 0, pianoCanvas.width, pianoCanvas.height);
-  renderPiano(pianoCtx, pianoCanvas.width, pianoCanvas.height);
-
-  visCtx.clearRect(0, 0, visCanvas.width, visCanvas.height);
-  renderVisualizer(visCtx, visCanvas.width, visCanvas.height);
-
-  animId = requestAnimationFrame(animate);
-}
-
-function onUserSelect(): void {
-  const userId = userListEl.value;
-  if (userId) {
-    usernameInput.value = userId;
-    loadServices(userId);
-  } else {
-    renderServiceList([]);
+  if (!el('songCard').hidden) {
+    const piano = canvas('piano');
+    const bars = canvas('visualizer');
+    renderPiano(piano.getContext('2d')!, piano.width, piano.height);
+    renderVisualizer(bars.getContext('2d')!, bars.width, bars.height);
   }
+  requestAnimationFrame(animate);
 }
 
-// --- Onboarding System ---
-
-function showOnboarding(): void {
-  currentOnboardingStep = 0;
-  updateOnboardingStep();
-  onboardingOverlay.style.display = '';
-}
-
-function hideOnboarding(): void {
-  onboardingOverlay.style.display = 'none';
-  if (onboardingDismissCheck.checked) {
-    localStorage.setItem(ONBOARDING_DISMISSED_KEY, '1');
-  }
-}
-
-function updateOnboardingStep(): void {
-  onboardingSteps.forEach((step, i) => {
-    step.style.display = i === currentOnboardingStep ? '' : 'none';
-  });
-  onboardingDots.forEach((dot, i) => {
-    dot.classList.toggle('active', i === currentOnboardingStep);
-  });
-  onboardingBackBtn.style.display = currentOnboardingStep === 0 ? 'none' : '';
-  const isLast = currentOnboardingStep === ONBOARDING_TOTAL_STEPS - 1;
-  onboardingNextBtn.style.display = isLast ? 'none' : '';
-  onboardingDoneBtn.style.display = isLast ? '' : 'none';
-}
-
-function onboardingNext(): void {
-  if (currentOnboardingStep < ONBOARDING_TOTAL_STEPS - 1) {
-    currentOnboardingStep++;
-    updateOnboardingStep();
-  }
-}
-
-function onboardingBack(): void {
-  if (currentOnboardingStep > 0) {
-    currentOnboardingStep--;
-    updateOnboardingStep();
-  }
-}
-
-async function checkShowOnboarding(): Promise<void> {
-  if (localStorage.getItem(ONBOARDING_DISMISSED_KEY) === '1') return;
-  showOnboarding();
-}
-
-// --- Tooltip System ---
-
-function setupTooltips(): void {
-  const icons = document.querySelectorAll<HTMLElement>('.info-icon[data-tooltip]');
-  icons.forEach(icon => {
-    if (icon.dataset.tooltipBound) return;
-    icon.dataset.tooltipBound = '1';
-    icon.addEventListener('mouseenter', showTooltip);
-    icon.addEventListener('mouseleave', hideTooltipEl);
-    icon.addEventListener('click', toggleTooltip);
-  });
-}
-
-function showTooltip(e: MouseEvent): void {
-  const icon = e.currentTarget as HTMLElement;
-  const text = icon.getAttribute('data-tooltip');
-  if (!text) return;
-
-  hideTooltipEl();
-
-  const tip = document.createElement('div');
-  tip.className = 'tooltip';
-  tip.textContent = text;
-  document.body.appendChild(tip);
-  activeTooltip = tip;
-
-  const rect = icon.getBoundingClientRect();
-  const tipRect = tip.getBoundingClientRect();
-
-  let top = rect.top - tipRect.height - 8;
-  let left = rect.left + rect.width / 2 - tipRect.width / 2;
-
-  if (top < 4) {
-    top = rect.bottom + 8;
-    tip.classList.add('below');
-  }
-
-  if (left < 4) left = 4;
-  if (left + tipRect.width > window.innerWidth - 4) {
-    left = window.innerWidth - tipRect.width - 4;
-  }
-
-  tip.style.top = `${top}px`;
-  tip.style.left = `${left}px`;
-
-  requestAnimationFrame(() => tip.classList.add('visible'));
-}
-
-function hideTooltipEl(): void {
-  if (activeTooltip) {
-    activeTooltip.remove();
-    activeTooltip = null;
-  }
-}
-
-function toggleTooltip(e: MouseEvent): void {
-  if (activeTooltip) {
-    hideTooltipEl();
-  } else {
-    showTooltip(e);
-  }
-}
-
-// --- Help Panel ---
-
-function showHelp(): void {
-  helpDialog.style.display = '';
-}
-
-function hideHelp(): void {
-  helpDialog.style.display = 'none';
-}
-
-// --- Services Management ---
-
-async function loadServices(userId: string): Promise<void> {
-  if (!userId) {
-    servicesSection.style.display = 'none';
-    return;
-  }
-  const services = await window.musikeyStore.getServices(userId);
-  renderServiceList(services);
-  servicesSection.style.display = '';
-}
-
-function renderServiceList(services: any[]): void {
-  serviceList.innerHTML = '';
-  serviceBadge.textContent = String(services.length);
-
-  if (services.length === 0) {
-    serviceList.innerHTML = '<div style="color:#666;font-size:12px;padding:4px;">No services registered</div>';
-    return;
-  }
-
-  for (const svc of services) {
-    const card = document.createElement('div');
-    card.className = 'service-card';
-
-    const info = document.createElement('div');
-    info.className = 'service-card-info';
-
-    const name = document.createElement('div');
-    name.className = 'service-card-name';
-    name.textContent = svc.serviceName;
-
-    const rpid = document.createElement('div');
-    rpid.className = 'service-card-rpid';
-    rpid.textContent = svc.rpId;
-
-    const stats = document.createElement('div');
-    stats.className = 'service-card-stats';
-    const lastAuth = svc.lastAuthAt ? new Date(svc.lastAuthAt).toLocaleDateString() : 'Never';
-    stats.textContent = `Signs: ${svc.signCount} | Last: ${lastAuth}`;
-
-    info.appendChild(name);
-    info.appendChild(rpid);
-    info.appendChild(stats);
-
-    const actions = document.createElement('div');
-    actions.className = 'service-card-actions';
-
-    const testBtn = document.createElement('button');
-    testBtn.className = 'service-card-test';
-    testBtn.textContent = 'Test';
-    testBtn.addEventListener('click', () => doTestServiceAuth(svc));
-
-    const removeBtn = document.createElement('button');
-    removeBtn.className = 'service-card-remove';
-    removeBtn.textContent = 'Remove';
-    removeBtn.addEventListener('click', () => doRemoveService(svc.serviceId, svc.serviceName));
-
-    actions.appendChild(testBtn);
-    actions.appendChild(removeBtn);
-
-    card.appendChild(info);
-    card.appendChild(actions);
-    serviceList.appendChild(card);
-  }
-}
-
-async function doTestServiceAuth(service: any): Promise<void> {
-  const userId = usernameInput.value.trim() || userListEl.value;
-  const passphrase = passphraseInput.value;
-
-  if (!userId || !passphrase) {
-    statusEl.textContent = 'Enter passphrase to test authentication';
-    return;
-  }
-
-  statusEl.textContent = `Testing ${service.serviceName}...`;
-
-  try {
-    const startTime = performance.now();
-
-    // 1. Generate challenge locally (simulates what a server would do)
-    const challenge = generateProtocolChallenge(service.rpId);
-
-    // 2. Sign the challenge (decrypts private key, signs payload)
-    const { assertion, newSignCount } = await signProtocolChallenge(
-      challenge, service, passphrase, config.scrambleIterations
-    );
-
-    // 3. Verify the signed assertion against the stored public key (simulates server verification)
-    const result = await verifyProtocolAssertion(
-      assertion,
-      service.publicKeyJwk,
-      challenge.challenge,
-      service.rpId,
-      service.signCount,
-      challenge.nonce,
-      challenge.timestamp
-    );
-
-    const elapsed = Math.round(performance.now() - startTime);
-
-    // Update service signCount and lastAuthAt
-    service.signCount = newSignCount;
-    service.lastAuthAt = Date.now();
-    await window.musikeyStore.saveService(userId, service);
-
-    // Audit log
-    const credential = await window.musikeyStore.getCredential(userId);
-    if (credential) {
-      const entry = await createAuditEntry('service_auth', service.rpId, service.credentialId, userId, newSignCount, `Test auth: ${service.serviceName} — ${result.verified ? 'PASS' : 'FAIL'}`, credential.auditLog);
-      appendAuditEntry(credential, entry);
-      credential.integrityHash = await computeIntegrityHash(credential);
-      await window.musikeyStore.saveCredential(credential);
+function onEnter(fieldId: string, buttonId: string): void {
+  input(fieldId).addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      button(buttonId).click();
     }
+  });
+}
 
-    // Show result in challenge dialog
-    serviceChallengeDialog.style.display = 'flex';
-    const manualUri = document.getElementById('manualChallengeUri') as HTMLTextAreaElement;
-    const details = document.getElementById('challengeDetails') as HTMLElement;
-    const responseOutput = document.getElementById('challengeResponseOutput') as HTMLElement;
-    const approveBtn = document.getElementById('challengeApproveBtn') as HTMLButtonElement;
-    const denyBtn = document.getElementById('challengeDenyBtn') as HTMLButtonElement;
-    const msg = document.getElementById('challengeApprovalMsg') as HTMLElement;
+/** Keep Tab inside the open dialog, and make Escape press its cancel button. */
+function onDialogKeys(e: KeyboardEvent): void {
+  if (e.key !== 'Escape' && e.key !== 'Tab') return;
+  const open = DIALOG_CANCEL.find(([id]) => !el(id).hidden);
+  if (!open) return;
+  if (e.key === 'Escape') {
+    button(open[1]).click();
+    return;
+  }
+  const items = Array.from(el(open[0]).querySelectorAll<HTMLElement>('button, input, textarea, summary'))
+    .filter(item => item.offsetParent !== null && !(item as HTMLButtonElement).disabled);
+  if (items.length === 0) return;
+  const index = items.indexOf(document.activeElement as HTMLElement);
+  if (e.shiftKey && index <= 0) {
+    e.preventDefault();
+    items[items.length - 1].focus();
+  } else if (!e.shiftKey && (index === -1 || index === items.length - 1)) {
+    e.preventDefault();
+    items[0].focus();
+  }
+}
 
-    manualUri.style.display = 'none';
-    approveBtn.style.display = 'none';
-    msg.textContent = result.verified ? 'Self-Test Passed' : 'Self-Test Failed';
+export async function initApp(): Promise<void> {
+  for (const [value, label] of SCALE_CHOICES) {
+    const isDefault = value === DEFAULT_CONFIG.preferredScale;
+    select('scale').appendChild(new Option(label, String(value), isDefault, isDefault));
+  }
 
-    details.innerHTML = '';
-    const lines: [string, string][] = [
-      ['Service', service.serviceName],
-      ['Domain', service.rpId],
-      ['Signature', result.verified ? 'Valid ECDSA P-256' : (result.error || 'Invalid')],
-      ['Sign Count', String(newSignCount)],
-      ['Clone Check', result.cloneWarning ? 'WARNING' : 'OK'],
-      ['Round-trip', `${elapsed}ms`],
-    ];
-    for (const [label, value] of lines) {
-      const row = document.createElement('div');
-      row.innerHTML = `<span class="detail-label">${escapeHtml(label)}:</span> ${escapeHtml(value)}`;
-      details.appendChild(row);
-    }
+  button('tabSignin').onclick = () => switchTab('signin');
+  button('tabCreate').onclick = () => switchTab('create');
+  button('goCreateBtn').onclick = () => switchTab('create');
+  button('helpBtn').onclick = openHelp;
 
-    // Show the full assertion JSON
-    responseOutput.style.display = '';
-    const responseText = document.getElementById('challengeResponseText') as HTMLTextAreaElement;
-    responseText.value = JSON.stringify({ challenge, assertion, verification: result }, null, 2);
-
-    denyBtn.textContent = 'Close';
-    denyBtn.onclick = () => {
-      serviceChallengeDialog.style.display = 'none';
-      approveBtn.style.display = '';
-      denyBtn.textContent = 'Deny';
+  el('signinForm').addEventListener('submit', e => { e.preventDefault(); doAuthenticate(); });
+  el('createForm').addEventListener('submit', e => { e.preventDefault(); doEnroll(); });
+  input('passphrase').addEventListener('input', updatePassphraseRules);
+  input('passphrase2').addEventListener('input', updatePassphraseRules);
+  document.querySelectorAll<HTMLButtonElement>('[data-reveal]').forEach(toggle => {
+    toggle.onclick = () => {
+      const reveal = toggle.textContent === 'Show';
+      for (const id of toggle.dataset.reveal!.split(' ')) input(id).type = reveal ? 'text' : 'password';
+      toggle.textContent = reveal ? 'Hide' : 'Show';
     };
+  });
 
-    statusEl.textContent = result.verified
-      ? `Test PASSED — ${service.serviceName} (${elapsed}ms)`
-      : `Test FAILED — ${result.error}`;
+  select('userList').onchange = () => {
+    stopCooldown();
+    setStatus('');
+    hideSong();
+    loadServices();
+  };
+  button('playBtn').onclick = () => { if (player.isPlaying) stopPlayback(); else startPlayback(); };
+  button('midiBtn').onclick = toggleMidiMode;
+  button('midiRecordBtn').onclick = handleMidiRecord;
 
-    await loadServices(userId);
-  } catch (err: any) {
-    statusEl.textContent = `Test failed: ${err.message}`;
-  }
-}
-
-async function doRemoveService(serviceId: string, serviceName: string): Promise<void> {
-  const userId = usernameInput.value.trim() || userListEl.value;
-  if (!userId) return;
-
-  const ok = confirm(`Remove service "${serviceName}"? This deletes the keypair.`);
-  if (!ok) return;
-
-  await window.musikeyStore.removeService(userId, serviceId);
-
-  // Audit log
-  const credential = await window.musikeyStore.getCredential(userId);
-  if (credential) {
-    const entry = await createAuditEntry('service_remove', serviceName, serviceId, userId, undefined, `Removed service: ${serviceName}`, credential.auditLog);
-    appendAuditEntry(credential, entry);
-    credential.integrityHash = await computeIntegrityHash(credential);
-    await window.musikeyStore.saveCredential(credential);
-  }
-
-  statusEl.textContent = `Service "${serviceName}" removed`;
-  await loadServices(userId);
-}
-
-async function doAddService(): Promise<void> {
-  serviceRegDialog.style.display = 'flex';
-
-  // Clear fields
-  (document.getElementById('serviceRegUri') as HTMLTextAreaElement).value = '';
-  (document.getElementById('serviceRegName') as HTMLInputElement).value = '';
-  (document.getElementById('serviceRegRpId') as HTMLInputElement).value = '';
-  (document.getElementById('serviceRegUserId') as HTMLInputElement).value = '';
-  (document.getElementById('serviceRegEndpoint') as HTMLInputElement).value = '';
-}
-
-async function submitServiceRegistration(): Promise<void> {
-  const userId = usernameInput.value.trim() || userListEl.value;
-  const passphrase = passphraseInput.value;
-
-  if (!userId || !passphrase) {
-    statusEl.textContent = 'Select user and enter passphrase to register a service';
-    serviceRegDialog.style.display = 'none';
-    return;
-  }
-
-  const uriInput = (document.getElementById('serviceRegUri') as HTMLTextAreaElement).value.trim();
-  let rpId: string;
-  let serviceName: string;
-  let serviceUserId: string;
-  let endpoint: string | undefined;
-
-  if (uriInput) {
-    // Parse URI or JSON
-    const parsed = parseProtocolUri(uriInput);
-    if (!parsed || parsed.type !== 'register') {
-      statusEl.textContent = 'Invalid registration URI';
-      return;
-    }
-    rpId = parsed.rpId;
-    serviceName = parsed.serviceName || rpId;
-    serviceUserId = parsed.userId || userId;
-    endpoint = parsed.endpoint;
-  } else {
-    // Manual fields
-    rpId = (document.getElementById('serviceRegRpId') as HTMLInputElement).value.trim();
-    serviceName = (document.getElementById('serviceRegName') as HTMLInputElement).value.trim();
-    serviceUserId = (document.getElementById('serviceRegUserId') as HTMLInputElement).value.trim() || userId;
-    endpoint = (document.getElementById('serviceRegEndpoint') as HTMLInputElement).value.trim() || undefined;
-
-    if (!rpId || !serviceName) {
-      statusEl.textContent = 'Service name and domain are required';
-      return;
-    }
-  }
-
-  serviceRegDialog.style.display = 'none';
-  statusEl.textContent = 'Registering with service...';
-
-  try {
-    const { registration } = await registerWithService(
-      rpId, serviceName, serviceUserId, passphrase, config.scrambleIterations, endpoint
-    );
-
-    await window.musikeyStore.saveService(userId, registration);
-
-    // Audit log
-    const credential = await window.musikeyStore.getCredential(userId);
-    if (credential) {
-      const entry = await createAuditEntry('service_register', rpId, registration.credentialId, userId, 0, `Registered: ${serviceName}`, credential.auditLog);
-      appendAuditEntry(credential, entry);
-      credential.integrityHash = await computeIntegrityHash(credential);
-      await window.musikeyStore.saveCredential(credential);
-    }
-
-    statusEl.textContent = `Registered with ${serviceName}`;
-    await loadServices(userId);
-  } catch (err: any) {
-    statusEl.textContent = `Registration failed: ${err.message}`;
-  }
-}
-
-async function showManualChallengeDialog(): Promise<void> {
-  serviceChallengeDialog.style.display = 'flex';
-
-  const manualUri = document.getElementById('manualChallengeUri') as HTMLTextAreaElement;
-  const details = document.getElementById('challengeDetails') as HTMLElement;
-  const responseOutput = document.getElementById('challengeResponseOutput') as HTMLElement;
-  const approveBtn = document.getElementById('challengeApproveBtn') as HTMLButtonElement;
-  const denyBtn = document.getElementById('challengeDenyBtn') as HTMLButtonElement;
-  const msg = document.getElementById('challengeApprovalMsg') as HTMLElement;
-
-  manualUri.style.display = '';
-  manualUri.value = '';
-  details.innerHTML = '<div style="color:#666;">Paste a challenge URI or JSON above</div>';
-  responseOutput.style.display = 'none';
-  msg.textContent = 'Paste a challenge to sign:';
-
-  approveBtn.onclick = async () => {
-    const input = manualUri.value.trim();
-    if (!input) return;
-
-    const parsed = parseProtocolUri(input);
-    if (!parsed || parsed.type !== 'auth') {
-      statusEl.textContent = 'Invalid challenge URI';
-      return;
-    }
-
-    const challenge: ProtocolChallenge = {
-      protocol: 'musikey-v1',
-      type: 'challenge',
-      rpId: parsed.rpId,
-      challenge: parsed.challenge || '',
-      nonce: parsed.nonce || '',
-      timestamp: Math.floor(Date.now() / 1000),
-      callback: parsed.callback,
-    };
-
-    await handleChallengeApproval(challenge, null);
+  button('exportBtn').onclick = doExport;
+  button('syncExportBtn').onclick = doBackupAll;
+  button('importBtn').onclick = doRestore;
+  button('auditBtn').onclick = showActivity;
+  button('deleteBtn').onclick = doDelete;
+  button('addServiceBtn').onclick = () => openServiceDialog();
+  button('manualChallengeBtn').onclick = () => openChallengeDialog(null, null);
+  button('challengeResponseCopy').onclick = () => {
+    // The app only grants MIDI permission, so navigator.clipboard is blocked here
+    textarea('challengeResponseText').select();
+    button('challengeResponseCopy').textContent = document.execCommand('copy') ? 'Copied' : 'Press Ctrl+C';
+    setTimeout(() => { button('challengeResponseCopy').textContent = 'Copy'; }, 2000);
   };
 
-  denyBtn.onclick = () => {
-    serviceChallengeDialog.style.display = 'none';
-  };
-}
+  // Requests from apps on this computer, via the local protocol server
+  window.musikeyStore.onProtocolChallenge(({ requestId, challenge }) => openChallengeDialog(challenge, requestId));
+  window.musikeyStore.onProtocolRegister(({ requestId, request }) => openServiceDialog(request, requestId));
 
-async function handleChallengeApproval(challenge: ProtocolChallenge, requestId: string | null): Promise<void> {
-  const userId = usernameInput.value.trim() || userListEl.value;
-  const passphrase = passphraseInput.value;
+  onEnter('totpInput', 'totpSubmit');
+  onEnter('askInput', 'askSubmit');
+  document.addEventListener('keydown', onDialogKeys);
 
-  if (!userId || !passphrase) {
-    statusEl.textContent = 'Enter passphrase to sign challenge';
-    if (requestId) {
-      window.musikeyStore.sendProtocolChallengeResponse({ requestId, error: 'No passphrase' });
-    }
-    return;
-  }
-
-  // Find matching service
-  const services = await window.musikeyStore.getServices(userId);
-  const service = services.find((s: any) => s.rpId === challenge.rpId);
-
-  if (!service) {
-    statusEl.textContent = `No service registered for ${challenge.rpId}`;
-    if (requestId) {
-      window.musikeyStore.sendProtocolChallengeResponse({ requestId, error: 'No matching service' });
-    }
-    return;
-  }
-
-  statusEl.textContent = 'Signing challenge...';
-
-  try {
-    const { assertion, newSignCount } = await signProtocolChallenge(
-      challenge, service, passphrase, config.scrambleIterations
-    );
-
-    // Update service signCount and lastAuthAt
-    service.signCount = newSignCount;
-    service.lastAuthAt = Date.now();
-    await window.musikeyStore.saveService(userId, service);
-
-    // Audit log
-    const credential = await window.musikeyStore.getCredential(userId);
-    if (credential) {
-      const entry = await createAuditEntry('service_auth', challenge.rpId, service.credentialId, userId, newSignCount, `Auth: ${service.serviceName}`, credential.auditLog);
-      appendAuditEntry(credential, entry);
-      credential.integrityHash = await computeIntegrityHash(credential);
-      await window.musikeyStore.saveCredential(credential);
-    }
-
-    // Send response to protocol server
-    if (requestId) {
-      window.musikeyStore.sendProtocolChallengeResponse({ requestId, assertion });
-    }
-
-    // Show signed response in dialog
-    const responseOutput = document.getElementById('challengeResponseOutput') as HTMLElement;
-    const responseText = document.getElementById('challengeResponseText') as HTMLTextAreaElement;
-    if (responseOutput && responseText) {
-      responseOutput.style.display = '';
-      responseText.value = JSON.stringify(assertion, null, 2);
-    }
-
-    statusEl.textContent = `Signed for ${service.serviceName} (count: ${newSignCount})`;
-    await loadServices(userId);
-  } catch (err: any) {
-    statusEl.textContent = `Signing failed: ${err.message}`;
-    if (requestId) {
-      window.musikeyStore.sendProtocolChallengeResponse({ requestId, error: err.message });
-    }
-  }
-}
-
-function setupProtocolListeners(): void {
-  // Listen for challenges from the local protocol server
-  window.musikeyStore.onProtocolChallenge((data: any) => {
-    const { requestId, challenge } = data;
-    pendingProtocolRequestId = requestId;
-
-    // Show challenge approval dialog
-    serviceChallengeDialog.style.display = 'flex';
-    const manualUri = document.getElementById('manualChallengeUri') as HTMLTextAreaElement;
-    const details = document.getElementById('challengeDetails') as HTMLElement;
-    const responseOutput = document.getElementById('challengeResponseOutput') as HTMLElement;
-    const approveBtn = document.getElementById('challengeApproveBtn') as HTMLButtonElement;
-    const denyBtn = document.getElementById('challengeDenyBtn') as HTMLButtonElement;
-    const msg = document.getElementById('challengeApprovalMsg') as HTMLElement;
-
-    manualUri.style.display = 'none';
-    responseOutput.style.display = 'none';
-    msg.textContent = `"${challenge.rpId}" requests authentication:`;
-
-    details.innerHTML = '';
-    const rpDiv = document.createElement('div');
-    rpDiv.innerHTML = '<span class="detail-label">Service:</span> ' + escapeHtml(challenge.rpId);
-    const chalDiv = document.createElement('div');
-    chalDiv.innerHTML = '<span class="detail-label">Challenge:</span> ' + escapeHtml((challenge.challenge || '').substring(0, 32)) + '...';
-    const timeDiv = document.createElement('div');
-    timeDiv.innerHTML = '<span class="detail-label">Time:</span> ' + new Date(challenge.timestamp * 1000).toLocaleTimeString();
-    details.appendChild(rpDiv);
-    details.appendChild(chalDiv);
-    details.appendChild(timeDiv);
-
-    approveBtn.onclick = () => handleChallengeApproval(challenge, requestId);
-    denyBtn.onclick = () => {
-      serviceChallengeDialog.style.display = 'none';
-      window.musikeyStore.sendProtocolChallengeResponse({ requestId, error: 'denied' });
-    };
-  });
-
-  // Listen for registration requests from protocol server
-  window.musikeyStore.onProtocolRegister((data: any) => {
-    const { requestId, request } = data;
-
-    // Pre-fill registration dialog
-    serviceRegDialog.style.display = 'flex';
-    (document.getElementById('serviceRegUri') as HTMLTextAreaElement).value = '';
-    (document.getElementById('serviceRegName') as HTMLInputElement).value = request.serviceName || '';
-    (document.getElementById('serviceRegRpId') as HTMLInputElement).value = request.rpId || '';
-    (document.getElementById('serviceRegUserId') as HTMLInputElement).value = request.userId || '';
-    (document.getElementById('serviceRegEndpoint') as HTMLInputElement).value = request.endpoint || '';
-
-    // Override submit to include requestId response
-    (document.getElementById('serviceRegSubmit') as HTMLButtonElement).onclick = async () => {
-      await submitServiceRegistration();
-      const userId = usernameInput.value.trim() || userListEl.value;
-      const services = await window.musikeyStore.getServices(userId);
-      const latest = services.find((s: any) => s.rpId === request.rpId);
-      if (latest) {
-        window.musikeyStore.sendProtocolRegisterResponse({
-          requestId,
-          registration: {
-            protocol: 'musikey-v1',
-            type: 'registration',
-            rpId: latest.rpId,
-            userId: latest.userId,
-            publicKeyJwk: latest.publicKeyJwk,
-            credentialId: latest.credentialId,
-          },
-        });
-      } else {
-        window.musikeyStore.sendProtocolRegisterResponse({ requestId, error: 'Registration failed' });
-      }
-    };
-
-    (document.getElementById('serviceRegCancel') as HTMLButtonElement).onclick = () => {
-      serviceRegDialog.style.display = 'none';
-      window.musikeyStore.sendProtocolRegisterResponse({ requestId, error: 'denied' });
-    };
-  });
-}
-
-export function initApp(): void {
-  usernameInput = document.getElementById('username') as HTMLInputElement;
-  passphraseInput = document.getElementById('passphrase') as HTMLInputElement;
-  scaleSelect = document.getElementById('scale') as HTMLSelectElement;
-  lengthSlider = document.getElementById('songLength') as HTMLInputElement;
-  lengthLabel = document.getElementById('lengthLabel') as HTMLSpanElement;
-  enrollBtn = document.getElementById('enrollBtn') as HTMLButtonElement;
-  authBtn = document.getElementById('authBtn') as HTMLButtonElement;
-  playBtn = document.getElementById('playBtn') as HTMLButtonElement;
-  exportBtn = document.getElementById('exportBtn') as HTMLButtonElement;
-  importBtn = document.getElementById('importBtn') as HTMLButtonElement;
-  deleteBtn = document.getElementById('deleteBtn') as HTMLButtonElement;
-  statusEl = document.getElementById('status') as HTMLDivElement;
-  entropyEl = document.getElementById('entropy') as HTMLSpanElement;
-  analysisEl = document.getElementById('analysis') as HTMLDivElement;
-  attemptsEl = document.getElementById('attempts') as HTMLSpanElement;
-  userListEl = document.getElementById('userList') as HTMLSelectElement;
-  pianoCanvas = document.getElementById('piano') as HTMLCanvasElement;
-  visCanvas = document.getElementById('visualizer') as HTMLCanvasElement;
-  strengthBar = document.getElementById('strengthBar') as HTMLDivElement;
-  strengthLabel = document.getElementById('strengthLabel') as HTMLSpanElement;
-
-  // New v2 elements
-  fingerprintCanvas = document.getElementById('fingerprint') as HTMLCanvasElement;
-  fingerprintSection = document.getElementById('fingerprintSection') as HTMLElement;
-  fingerprintLabel = document.getElementById('fingerprintLabel') as HTMLSpanElement;
-  authLevelSelect = document.getElementById('authLevel') as HTMLSelectElement;
-  mfaSection = document.getElementById('mfaSection') as HTMLElement;
-  mfaChallengeCheck = document.getElementById('mfaChallengeResponse') as HTMLInputElement;
-  mfaTotpCheck = document.getElementById('mfaTotp') as HTMLInputElement;
-  totpDisplay = document.getElementById('totpDisplay') as HTMLElement;
-  totpCodeEl = document.getElementById('totpCode') as HTMLSpanElement;
-  totpTimerBar = document.getElementById('totpTimerBar') as HTMLDivElement;
-  totpCountdown = document.getElementById('totpCountdown') as HTMLSpanElement;
-  authOverlay = document.getElementById('authOverlay') as HTMLElement;
-  authOverlayUser = document.getElementById('authOverlayUser') as HTMLElement;
-  authOverlayDismiss = document.getElementById('authOverlayDismiss') as HTMLButtonElement;
-  authOverlayFpCanvas = document.getElementById('authOverlayFingerprint') as HTMLCanvasElement;
-  challengeDialog = document.getElementById('challengeDialog') as HTMLElement;
-  challengeQuestion = document.getElementById('challengeQuestion') as HTMLElement;
-  challengeOptions = document.getElementById('challengeOptions') as HTMLElement;
-  totpDialog = document.getElementById('totpDialog') as HTMLElement;
-  totpInput = document.getElementById('totpInput') as HTMLInputElement;
-  totpSubmit = document.getElementById('totpSubmit') as HTMLButtonElement;
-  fingerprintDialog = document.getElementById('fingerprintDialog') as HTMLElement;
-  fpDialogCanvas = document.getElementById('fingerprintDialogCanvas') as HTMLCanvasElement;
-  fpConfirm = document.getElementById('fpConfirm') as HTMLButtonElement;
-  fpDeny = document.getElementById('fpDeny') as HTMLButtonElement;
-  syncExportBtn = document.getElementById('syncExportBtn') as HTMLButtonElement;
-  syncImportBtn = document.getElementById('syncImportBtn') as HTMLButtonElement;
-  auditBtn = document.getElementById('auditBtn') as HTMLButtonElement;
-  syncDialog = document.getElementById('syncDialog') as HTMLElement;
-  syncDialogTitle = document.getElementById('syncDialogTitle') as HTMLElement;
-  syncDialogMsg = document.getElementById('syncDialogMsg') as HTMLElement;
-  syncPassphraseInput = document.getElementById('syncPassphrase') as HTMLInputElement;
-  syncSubmitBtn = document.getElementById('syncSubmit') as HTMLButtonElement;
-
-  // Services UI elements
-  servicesSection = document.getElementById('servicesSection') as HTMLElement;
-  serviceList = document.getElementById('serviceList') as HTMLElement;
-  serviceBadge = document.getElementById('serviceBadge') as HTMLElement;
-  addServiceBtn = document.getElementById('addServiceBtn') as HTMLButtonElement;
-  manualChallengeBtn = document.getElementById('manualChallengeBtn') as HTMLButtonElement;
-  serviceRegDialog = document.getElementById('serviceRegDialog') as HTMLElement;
-  serviceChallengeDialog = document.getElementById('serviceChallengeDialog') as HTMLElement;
-
-  // MIDI elements
-  midiBtn = document.getElementById('midiBtn') as HTMLButtonElement;
-  midiControls = document.getElementById('midiControls') as HTMLElement;
-  midiDeviceSelect = document.getElementById('midiDevice') as HTMLSelectElement;
-  midiRecordBtn = document.getElementById('midiRecordBtn') as HTMLButtonElement;
-  midiNoteCount = document.getElementById('midiNoteCount') as HTMLSpanElement;
-  midiRecDot = document.getElementById('midiRecDot') as HTMLElement;
-  settingsRow = document.querySelector('.input-row.settings') as HTMLElement;
-
-  // Onboarding + help elements
-  onboardingOverlay = document.getElementById('onboardingOverlay') as HTMLElement;
-  onboardingSteps = document.querySelectorAll<HTMLElement>('.onboarding-step');
-  onboardingDots = document.querySelectorAll<HTMLElement>('.onboarding-dot');
-  onboardingBackBtn = document.getElementById('onboardingBack') as HTMLButtonElement;
-  onboardingNextBtn = document.getElementById('onboardingNext') as HTMLButtonElement;
-  onboardingDoneBtn = document.getElementById('onboardingDone') as HTMLButtonElement;
-  onboardingDismissCheck = document.getElementById('onboardingDismiss') as HTMLInputElement;
-  helpBtn = document.getElementById('helpBtn') as HTMLButtonElement;
-  helpDialog = document.getElementById('helpDialog') as HTMLElement;
-  helpCloseBtn = document.getElementById('helpClose') as HTMLButtonElement;
-
-  pianoCtx = pianoCanvas.getContext('2d')!;
-  visCtx = visCanvas.getContext('2d')!;
-  fingerprintCtx = fingerprintCanvas.getContext('2d')!;
-
-  // Populate scale dropdown
-  for (const [val, name] of Object.entries(SCALE_NAMES)) {
-    const opt = document.createElement('option');
-    opt.value = val;
-    opt.textContent = name;
-    if (parseInt(val) === DEFAULT_CONFIG.preferredScale) opt.selected = true;
-    scaleSelect.appendChild(opt);
-  }
-
-  lengthSlider.addEventListener('input', () => {
-    lengthLabel.textContent = lengthSlider.value;
-  });
-
-  passphraseInput.addEventListener('input', updateStrengthMeter);
-
-  enrollBtn.addEventListener('click', doEnroll);
-  authBtn.addEventListener('click', doAuthenticate);
-  playBtn.addEventListener('click', playCurrentSong);
-  midiBtn.addEventListener('click', toggleMidiMode);
-  midiRecordBtn.addEventListener('click', handleMidiRecord);
-  midiDeviceSelect.addEventListener('change', () => {
-    if (midiManager && midiDeviceSelect.value) {
-      midiManager.selectInput(midiDeviceSelect.value);
-    }
-  });
-  exportBtn.addEventListener('click', doExport);
-  importBtn.addEventListener('click', doImport);
-  deleteBtn.addEventListener('click', doDelete);
-  syncExportBtn.addEventListener('click', doSyncExport);
-  syncImportBtn.addEventListener('click', doSyncImport);
-  auditBtn.addEventListener('click', showAuditDialog);
-  userListEl.addEventListener('change', onUserSelect);
-  authOverlayDismiss.addEventListener('click', hideAuthOverlay);
-
-  // MFA toggle — control TOTP display when checkbox changes
-  mfaTotpCheck.addEventListener('change', () => {
-    if (mfaTotpCheck.checked && lastSongHash) {
-      startTotpDisplay();
-    } else {
-      stopTotpDisplay();
-    }
-  });
-
-  // Show MFA section always (for enrollment config)
-  mfaSection.style.display = '';
-
-  // Services event listeners
-  addServiceBtn.addEventListener('click', doAddService);
-  manualChallengeBtn.addEventListener('click', showManualChallengeDialog);
-  (document.getElementById('serviceRegSubmit') as HTMLButtonElement).addEventListener('click', submitServiceRegistration);
-  (document.getElementById('serviceRegCancel') as HTMLButtonElement).addEventListener('click', () => {
-    serviceRegDialog.style.display = 'none';
-  });
-  (document.getElementById('challengeResponseCopy') as HTMLButtonElement).addEventListener('click', () => {
-    const text = (document.getElementById('challengeResponseText') as HTMLTextAreaElement).value;
-    navigator.clipboard.writeText(text);
-    statusEl.textContent = 'Response copied to clipboard';
-  });
-  (document.getElementById('challengeResponseClose') as HTMLButtonElement).addEventListener('click', () => {
-    serviceChallengeDialog.style.display = 'none';
-  });
-
-  // Protocol server event listeners
-  setupProtocolListeners();
-
-  // Onboarding + help listeners
-  onboardingNextBtn.addEventListener('click', onboardingNext);
-  onboardingBackBtn.addEventListener('click', onboardingBack);
-  onboardingDoneBtn.addEventListener('click', hideOnboarding);
-  helpBtn.addEventListener('click', showHelp);
-  helpCloseBtn.addEventListener('click', hideHelp);
-
-  // Setup tooltips
-  setupTooltips();
-
-  // Global Escape key handler for all dialogs
-  document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    // Close in z-index order: tooltips → onboarding → help → dialogs → overlay
-    if (activeTooltip) { hideTooltipEl(); return; }
-    if (onboardingOverlay.style.display !== 'none') { hideOnboarding(); return; }
-    if (helpDialog.style.display !== 'none') { hideHelp(); return; }
-
-    const dialogs = [
-      serviceChallengeDialog, serviceRegDialog, syncDialog,
-      totpDialog, fingerprintDialog, challengeDialog,
-      document.getElementById('auditDialog') as HTMLElement,
-    ];
-    for (const d of dialogs) {
-      if (d && d.style.display !== 'none') { d.style.display = 'none'; return; }
-    }
-    if (authOverlay.style.display !== 'none' && !authOverlayDismiss.disabled) {
-      hideAuthOverlay();
-    }
-  });
-
-  refreshUserList();
-  checkShowOnboarding();
+  const users = await refreshUserList();
+  showTab(users.length > 0 ? 'signin' : 'create');
+  if (localStorage.getItem(HELP_SEEN_KEY) !== '1') openHelp();
   animate();
 }
