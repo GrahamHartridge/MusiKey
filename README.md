@@ -32,7 +32,7 @@ scripts/install-linux.sh
 
 This adds MusiKey to your app menu, without needing administrator rights. To remove it, run `scripts/install-linux.sh --uninstall`. Your keys are kept in `~/.config/musikey`.
 
-MusiKey has only been tested on Fedora Linux. It may run on Windows and macOS with `npm start`, but nobody has checked.
+MusiKey has only been tested on Fedora Linux. It isn't set up for Windows or macOS yet.
 
 ### Firefox extension
 
