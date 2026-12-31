@@ -2,7 +2,7 @@ import asyncio,json,os,subprocess,threading,time,sys,shutil,base64,secrets,urlli
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import websockets,webauthn
 from webauthn.helpers import base64url_to_bytes as b64d
-S=os.environ['S'];P=os.environ['MUSIKEY']  # scratch folder and project folder;PASS=[]
+S=os.environ['S'];P=os.environ['MUSIKEY'];PASS=[]  # scratch folder and project folder
 fails=0
 def ok(c,m,x=''):
     global fails; fails+=not c; print(f"[web] {'PASS' if c else 'FAIL'} {m} {'' if c else x}",flush=True)

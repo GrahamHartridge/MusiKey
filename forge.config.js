@@ -7,6 +7,8 @@ module.exports = {
     appBundleId: 'com.musikey.app',
     appCategoryType: 'public.app-category.utilities',
   },
+  // argon2 comes ready-built for every platform, so nothing needs compiling
+  rebuildConfig: { onlyModules: [] },
   makers: [
     {
       name: '@electron-forge/maker-zip',
@@ -16,9 +18,9 @@ module.exports = {
       name: '@electron-forge/maker-deb',
       config: {
         options: {
-          maintainer: 'Graham',
-          homepage: 'https://github.com/ghartrid/MusiKey',
-          description: 'Musical entropy-based authentication — turns passphrases into encrypted musical compositions',
+          maintainer: 'Graham Hartridge',
+          homepage: 'https://github.com/GrahamHartridge/MusiKey',
+          description: 'Sign in by playing a tune only you know',
           section: 'utils',
           categories: ['Utility', 'Security'],
         },
