@@ -33,12 +33,19 @@
           <label for="userList">Your key</label>
           <select id="userList"></select>
         </div>
-        <div class="field">
+        <div class="field" id="signinTuneField">
+          <span class="label" id="signinTuneLabel">Play your tune</span>
+          <div id="signinPad" aria-labelledby="signinTuneLabel"></div>
+          <p class="hint">Click the keys, press the letters shown on them, or use a MIDI keyboard. Speed and octave don't matter.</p>
+        </div>
+        <div class="field" id="signinPassField" hidden>
           <label for="signinPass">Passphrase</label>
           <div class="with-button">
             <input type="password" id="signinPass" autocomplete="off">
             <button type="button" class="btn btn-quiet" data-reveal="signinPass">Show</button>
           </div>
+          <p id="capsHint" class="hint warn-text" hidden>Caps Lock is on.</p>
+          <p class="hint">This key was made before tunes. To stop using a passphrase, choose "Switch to a tune" under "Backups and key settings".</p>
         </div>
         <button id="authBtn" type="submit" class="btn btn-primary btn-big">Sign in</button>
       </form>
@@ -47,28 +54,11 @@
     <!-- Create -->
     <section id="panelCreate" class="panel" role="tabpanel" aria-labelledby="tabCreate" hidden>
       <form id="createForm" class="form">
-        <p class="lead">Choose a name and a passphrase. MusiKey writes a one-of-a-kind song and locks it with your passphrase.</p>
+        <p class="lead">MusiKey writes a one-of-a-kind song, then teaches you a secret 16-note tune that unlocks it. There's no password.</p>
         <div class="field">
           <label for="username">Name for this key</label>
           <input type="text" id="username" maxlength="64" placeholder="For example, your first name" autocomplete="off">
         </div>
-        <div class="field">
-          <label for="passphrase">Passphrase</label>
-          <div class="with-button">
-            <input type="password" id="passphrase" autocomplete="off" aria-describedby="passRules">
-            <button type="button" class="btn btn-quiet" data-reveal="passphrase passphrase2">Show</button>
-          </div>
-          <ul id="passRules" class="rules">
-            <li id="ruleLength">At least 12 characters</li>
-            <li id="ruleMix">At least 3 of these: capital letters, small letters, numbers, symbols</li>
-          </ul>
-        </div>
-        <div class="field">
-          <label for="passphrase2">Type it again</label>
-          <input type="password" id="passphrase2" autocomplete="off">
-          <ul class="rules"><li id="ruleMatch">Both passphrases match</li></ul>
-        </div>
-
         <details class="more">
           <summary>More options</summary>
           <div class="more-body">
@@ -89,7 +79,7 @@
             <div class="field">
               <label for="authLevel">Security level</label>
               <select id="authLevel">
-                <option value="1">Basic: passphrase only</option>
+                <option value="1">Basic: tune only</option>
                 <option value="2" selected>Standard: also checks the song (recommended)</option>
                 <option value="3">High: also asks you to recognise your key's picture</option>
               </select>
@@ -97,10 +87,10 @@
             <fieldset class="field">
               <legend>Extra steps when signing in</legend>
               <label class="check"><input type="checkbox" id="mfaChallengeResponse"> <span>Ask me a question about my song</span></label>
-              <label class="check"><input type="checkbox" id="mfaTotp"> <span>Ask for a 6-digit code
-                <small class="warn-text">Codes only appear while MusiKey stays open. If you close it, you won't be able to sign in to this key again.</small></span></label>
+              <label class="check"><input type="checkbox" id="mfaTotp"> <span>Ask for a 6-digit code from my phone
+                <small class="hint">Needs an authenticator app, such as Google Authenticator or Aegis. You'll need your phone every time you sign in.</small></span></label>
             </fieldset>
-            <button type="button" id="midiBtn" class="btn btn-quiet" aria-pressed="false">Play my own melody on a MIDI keyboard</button>
+            <button type="button" id="midiBtn" class="btn btn-quiet" aria-pressed="false">Record my own song on a MIDI keyboard</button>
           </div>
         </details>
 
@@ -115,12 +105,13 @@
           </div>
         </div>
 
-        <p class="note"><strong>Remember your passphrase.</strong> It can't be reset or recovered.</p>
+        <p class="note"><strong>Set aside a few minutes.</strong> You'll learn your tune now, and it can't be reset or recovered.</p>
         <button id="enrollBtn" type="submit" class="btn btn-primary btn-big">Create my key</button>
       </form>
     </section>
 
     <div id="status" class="status" role="status" aria-live="polite" hidden></div>
+    <button id="backupNowBtn" class="btn btn-quiet" hidden>Back up my keys now</button>
 
     <!-- Song, shown once a key is open -->
     <section id="songCard" class="card" hidden>
@@ -144,12 +135,6 @@
       </details>
     </section>
 
-    <section id="totpDisplay" class="card totp" hidden>
-      <span>Sign-in code for <strong id="totpName"></strong></span>
-      <span class="totp-code" id="totpCode">------</span>
-      <span class="hint">New code in <span id="totpCountdown">30s</span></span>
-    </section>
-
     <!-- Things to do with the selected key -->
     <div id="keyTools" hidden>
       <details class="card more" id="servicesSection">
@@ -167,12 +152,12 @@
     <details class="card more" id="manageSection">
       <summary>Backups and key settings</summary>
       <div class="more-body">
-        <div class="tool" data-needs-key><div><strong>Back up this key</strong><span>Save a copy of the selected key to a file.</span></div><button id="exportBtn" class="btn btn-quiet">Back up</button></div>
-        <div class="tool" data-needs-key><div><strong>Back up all keys</strong><span>Save every key to one password-protected file.</span></div><button id="syncExportBtn" class="btn btn-quiet">Back up all</button></div>
+        <div class="tool" data-needs-key><div><strong>Back up all keys</strong><span>One file, locked with its own recovery tune. Opens on any computer with MusiKey.</span></div><button id="syncExportBtn" class="btn btn-quiet">Back up all</button></div>
+        <div class="tool" data-needs-key><div><strong>Quick copy of this key</strong><span>No recovery tune needed, but it only opens on this computer.</span></div><button id="exportBtn" class="btn btn-quiet">Copy</button></div>
         <div class="tool"><div><strong>Restore</strong><span>Bring keys back from a backup file.</span></div><button id="importBtn" class="btn btn-quiet">Restore</button></div>
+        <div class="tool" id="switchTool" hidden><div><strong>Switch to a tune</strong><span>Replace this key's passphrase with a tune you play.</span></div><button id="switchBtn" class="btn btn-quiet">Switch</button></div>
         <div class="tool" data-needs-key><div><strong>Activity</strong><span>See when the selected key was used.</span></div><button id="auditBtn" class="btn btn-quiet">View</button></div>
         <div class="tool" data-needs-key><div><strong>Delete this key</strong><span>Remove the selected key from this computer.</span></div><button id="deleteBtn" class="btn btn-danger">Delete</button></div>
-        <p class="hint">Keys are tied to this computer, so backups can't be opened on a different one.</p>
       </div>
     </details>
   </main>
@@ -190,11 +175,36 @@
   <!-- 6-digit code -->
   <div id="totpDialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="totpTitle" hidden>
     <div class="dialog-box">
-      <h2 id="totpTitle">Enter your 6-digit code</h2>
+      <h2 id="totpTitle">Enter the code from your phone</h2>
       <input type="text" id="totpInput" class="code-input" maxlength="6" inputmode="numeric" placeholder="000000" aria-label="6-digit code">
       <div class="row end">
         <button id="totpCancel" class="btn btn-quiet">Cancel</button>
         <button id="totpSubmit" class="btn btn-primary">Continue</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Set up codes -->
+  <div id="codeSetupDialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="codeSetupTitle" hidden>
+    <div class="dialog-box">
+      <h2 id="codeSetupTitle">Connect your phone</h2>
+      <p>Open your authenticator app, choose to add an account, and scan this.</p>
+      <canvas id="codeSetupQr" class="qr" role="img" aria-label="QR code for your authenticator app"></canvas>
+      <details class="more">
+        <summary>I can't scan it</summary>
+        <div class="more-body">
+          <p>Type this setup key into the app instead:</p>
+          <p id="codeSetupKey" class="setup-key"></p>
+        </div>
+      </details>
+      <div class="field">
+        <label for="codeSetupInput">Now type the 6-digit code it shows</label>
+        <input type="text" id="codeSetupInput" class="code-input" maxlength="6" inputmode="numeric" placeholder="000000" autocomplete="off">
+      </div>
+      <p id="codeSetupError" class="error-text" role="alert" hidden></p>
+      <div class="row end">
+        <button id="codeSetupCancel" class="btn btn-quiet">Cancel</button>
+        <button id="codeSetupOk" class="btn btn-primary">Continue</button>
       </div>
     </div>
   </div>
@@ -274,6 +284,66 @@
     </div>
   </div>
 
+  <!-- Learn a new tune -->
+  <div id="learnDialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="learnTitle" hidden>
+    <div class="dialog-box wide">
+      <div class="label-row"><h2 id="learnTitle"></h2><span id="learnStep" class="hint"></span></div>
+      <p id="learnMsg" aria-live="polite"></p>
+      <div id="learnNotes" class="notes"></div>
+      <div id="learnPad" aria-label="Piano"></div>
+      <p id="learnFeedback" role="status"></p>
+      <div class="row end">
+        <button id="learnPlay" class="btn btn-accent">Play it for me</button>
+        <button id="learnNew" class="btn btn-quiet">Different tune</button>
+        <button id="learnPrint" class="btn btn-quiet">Print</button>
+        <button id="learnShow" class="btn btn-quiet">Show the notes</button>
+        <button id="learnSkip" class="btn btn-quiet">Skip to the last step</button>
+        <button id="learnCancel" class="btn btn-quiet">Cancel</button>
+        <button id="learnNext" class="btn btn-primary">Continue</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Ask for a tune -->
+  <div id="tuneDialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="tuneTitle" hidden>
+    <div class="dialog-box wide">
+      <h2 id="tuneTitle"></h2>
+      <p id="tuneMsg"></p>
+      <div id="askPad" aria-labelledby="tuneTitle"></div>
+      <p id="tuneError" class="error-text" role="alert" hidden></p>
+      <div class="row end">
+        <button id="tuneCancel" class="btn btn-quiet">Cancel</button>
+        <button id="tuneOk" class="btn btn-primary">Continue</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Passkey for a website -->
+  <div id="passkeyDialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="passkeyTitle" hidden>
+    <div class="dialog-box wide">
+      <h2 id="passkeyTitle"></h2>
+      <p id="passkeyMsg"></p>
+      <div class="field">
+        <label for="passkeyKey" id="passkeyKeyLabel"></label>
+        <select id="passkeyKey"></select>
+      </div>
+      <div class="field" id="passkeyTuneField">
+        <span class="label" id="passkeyTuneLabel">Play your tune</span>
+        <div id="passkeyPad" aria-labelledby="passkeyTuneLabel"></div>
+      </div>
+      <div class="field" id="passkeyPassField" hidden>
+        <label for="passkeyPass">Passphrase</label>
+        <input type="password" id="passkeyPass" autocomplete="off">
+      </div>
+      <p id="passkeyError" class="error-text" role="alert" hidden></p>
+      <button type="button" id="passkeyOther" class="link">Use something other than MusiKey</button>
+      <div class="row end">
+        <button id="passkeyCancel" class="btn btn-quiet">Cancel</button>
+        <button id="passkeyOk" class="btn btn-primary"></button>
+      </div>
+    </div>
+  </div>
+
   <!-- Ask for a passphrase -->
   <div id="askDialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="askTitle" hidden>
     <div class="dialog-box">
@@ -304,19 +374,28 @@
     <div class="dialog-box wide">
       <h2 id="helpTitle">How MusiKey works</h2>
       <ol class="steps">
-        <li><strong>Create a key.</strong> Pick a name and passphrase. MusiKey writes a song that nobody else has.</li>
-        <li><strong>Your song gets locked.</strong> Only your passphrase can open it.</li>
-        <li><strong>Sign in.</strong> Type your passphrase. If your song plays, it's really you.</li>
+        <li><strong>Create a key.</strong> Pick a name. MusiKey writes a song that nobody else has.</li>
+        <li><strong>Learn your tune.</strong> MusiKey teaches you 16 secret notes, 4 at a time. Only they can open your song.</li>
+        <li><strong>Sign in.</strong> Play your tune on the piano, with no password to type. If your song plays, it's really you.</li>
       </ol>
       <h3>Good to know</h3>
       <ul class="plain">
-        <li>A forgotten passphrase can't be reset.</li>
-        <li>After a wrong passphrase there's a short wait. After 5 wrong tries in a row, the key locks.</li>
+        <li>A forgotten tune can't be reset. Keep a paper copy somewhere safe.</li>
+        <li>Signing in is silent, so nobody can overhear your tune. Anyone who can see your screen or hands could copy it, though.</li>
+        <li>After a wrong tune there's a short wait. After 5 wrong tries in a row, the key locks.</li>
         <li>Your song is put away after a minute. Sign in again to hear it.</li>
-        <li>Keys are tied to this computer and can't be opened on a different one.</li>
+        <li>Moving to another computer? Choose "Back up all" here, then "Restore" there. You'll find both under "Backups and key settings".</li>
       </ul>
       <div class="row end"><button id="helpClose" class="btn btn-primary">Got it</button></div>
     </div>
+  </div>
+
+  <!-- Only appears on paper -->
+  <div id="printSheet">
+    <h1>MusiKey recovery tune</h1>
+    <p id="printDate"></p>
+    <div id="printNotes" class="notes"></div>
+    <p>These notes open your MusiKey backup file. Keep this page somewhere safe, apart from the file.</p>
   </div>
 
   <script src="renderer.js"></script>

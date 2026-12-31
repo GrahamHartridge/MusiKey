@@ -310,30 +310,20 @@ export function generateChallenge(): ArrayBuffer {
 
 // --- Re-encrypt private key (for key rotation) ---
 
-export async function reencryptPrivateKey(
-  webauthnCred: MusikeyWebAuthnCredential,
+interface LockedPrivateKey {
+  encryptedPrivateKey: string;
+  privateKeyIv: string;
+  privateKeyAuthTag: string;
+  privateKeySalt: string;
+}
+
+/** Lock a private key again with a fresh salt, and with a new secret if one is given. */
+export async function reencryptPrivateKey<T extends LockedPrivateKey>(
+  webauthnCred: T,
   passphrase: string,
-  iterations: number = DEFAULT_ITERATIONS
-): Promise<MusikeyWebAuthnCredential> {
-  // Decrypt with current salt
-  const privateKey = await decryptPrivateKey(
-    {
-      encryptedKey: webauthnCred.encryptedPrivateKey,
-      iv: webauthnCred.privateKeyIv,
-      authTag: webauthnCred.privateKeyAuthTag,
-      salt: webauthnCred.privateKeySalt,
-    },
-    passphrase,
-    iterations
-  );
-
-  // Re-import as extractable to re-encrypt
-  // Since decryptPrivateKey returns non-extractable, we need to export+reimport
-  // Actually, we need to generate fresh encryption directly
-  // The private key from decrypt is non-extractable, so we sign a test to verify it works,
-  // then we need to re-derive the key and re-encrypt from the stored encrypted form
-  // Alternative: decrypt the raw bytes and re-encrypt them
-
+  iterations: number = DEFAULT_ITERATIONS,
+  newPassphrase: string = passphrase
+): Promise<T> {
   // Decrypt raw PKCS8 bytes
   const keyB64 = await window.musikeyStore.cascadedKDF(passphrase, webauthnCred.privateKeySalt, iterations);
   const keyBytes = base64ToArrayBuffer(keyB64);
@@ -357,7 +347,7 @@ export async function reencryptPrivateKey(
   const newSalt = new Uint8Array(32);
   crypto.getRandomValues(newSalt);
   const newSaltB64 = arrayBufferToBase64(newSalt.buffer as ArrayBuffer);
-  const newKeyB64 = await window.musikeyStore.cascadedKDF(passphrase, newSaltB64, iterations);
+  const newKeyB64 = await window.musikeyStore.cascadedKDF(newPassphrase, newSaltB64, iterations);
   const newKeyBytes = base64ToArrayBuffer(newKeyB64);
   const newAesKey = await crypto.subtle.importKey(
     'raw', newKeyBytes, { name: 'AES-GCM', length: 256 }, false, ['encrypt']

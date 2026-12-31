@@ -42,6 +42,14 @@ function dynamicTruncate(hmac: Uint8Array): number {
   return code % Math.pow(10, TOTP_DIGITS);
 }
 
+/** Song hash as a base32 setup key, the format authenticator apps use. */
+export function totpSetupKey(songHashB64: string): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = '';
+  for (const byte of base64ToBytes(songHashB64)) bits += byte.toString(2).padStart(8, '0');
+  return (bits.match(/.{1,5}/g) || []).map(part => alphabet[parseInt(part.padEnd(5, '0'), 2)]).join('');
+}
+
 export async function generateTOTP(songHashB64: string, timeOverride?: number): Promise<string> {
   const secret = base64ToBytes(songHashB64);
   const time = timeOverride ?? Math.floor(Date.now() / 1000);

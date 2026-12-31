@@ -114,6 +114,7 @@ export type AuditAction =
   | 'authentication'
   | 'auth_failure'
   | 'key_rotation'
+  | 'lock_changed'
   | 'export'
   | 'counter_mismatch'
   | 'self_destruct'

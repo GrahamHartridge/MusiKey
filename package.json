@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "Musical entropy-based authentication system",
   "main": "dist/main/main.js",
+  "desktopName": "musikey.desktop",
   "scripts": {
     "build": "tsc && node build.js",
     "start": "npm run build && env -u ELECTRON_RUN_AS_NODE electron .",

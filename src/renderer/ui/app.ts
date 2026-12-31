@@ -13,13 +13,18 @@ import { highlightNote, updatePiano, renderPiano, resetPiano } from './piano';
 import { triggerNote, updateVisualizer, renderVisualizer, pulseSuccess, shakeFailure, randomize, resetVisualizer } from './visualizer';
 import { computeSongFingerprint, renderFingerprint } from './fingerprint';
 import { generateChallenge, verifyChallenge, MusicChallenge } from '../core/challenge';
-import { generateTOTP, verifyTOTP, getTimeRemaining } from '../core/totp';
+import { totpSetupKey, verifyTOTP } from '../core/totp';
+import { drawQr } from '../core/qr';
+import { RECOVERY_LENGTH, TUNE_LENGTH, tuneSecret } from '../core/tune';
+import { initPads, playTone, TunePad } from './tune-pad';
+import { learnTune } from './learn-tune';
 import { createCommitment, verifyCommitment } from '../core/zkp';
-import { createSyncBundle, importSyncBundle } from '../core/sync';
+import { importSyncBundle } from '../core/sync';
 import { register as webauthnRegister, authenticate as webauthnAuthenticate, verifyAssertion, generateChallenge as webauthnChallenge, reencryptPrivateKey } from '../core/fido2';
 import { createAuditEntry, appendAuditEntry, getAuditSummary } from '../core/audit';
 import { registerWithService, signProtocolChallenge, verifyProtocolAssertion, generateProtocolChallenge, parseProtocolUri } from '../core/protokey';
 import type { ProtocolChallenge } from '../core/protokey-types';
+import { createPasskey, usePasskey, PasskeyRequest } from '../core/passkey';
 
 declare global {
   interface Window {
@@ -30,6 +35,11 @@ declare global {
       deleteCredential: (userId: string) => Promise<void>;
       exportCredential: (userId: string) => Promise<string | null>;
       importCredential: (json: string) => Promise<boolean>;
+      getDeviceId: () => Promise<string>;
+      createBackup: (secret: string) => Promise<string>;
+      openBackup: (text: string, password: string) => Promise<string[] | null>;
+      restoreBackup: () => Promise<number>;
+      forgetBackup: () => Promise<void>;
       showSaveDialog: (defaultName: string) => Promise<string | null>;
       showOpenDialog: () => Promise<string | null>;
       writeFile: (filePath: string, data: string) => Promise<boolean>;
@@ -41,6 +51,11 @@ declare global {
       removeService: (userId: string, serviceId: string) => Promise<boolean>;
       onProtocolChallenge: (callback: (data: any) => void) => void;
       onProtocolRegister: (callback: (data: any) => void) => void;
+      onPasskeyRequest: (callback: (data: { requestId: string; request: PasskeyRequest }) => void) => void;
+      onPasskeyConnect: (callback: (data: { requestId: string }) => void) => void;
+      onPasskeyCancel: (callback: (requestId: string) => void) => void;
+      showForPasskey: () => void;
+      answerPasskey: (requestId: string, outcome: object) => void;
       sendProtocolChallengeResponse: (data: any) => void;
       sendProtocolRegisterResponse: (data: any) => void;
     };
@@ -50,6 +65,7 @@ declare global {
 type StatusKind = 'info' | 'busy' | 'ok' | 'warn' | 'error';
 
 const HELP_SEEN_KEY = 'musikey_onboarding_dismissed';
+const LAST_KEY = 'musikey_last_key';
 const MIN_MIDI_NOTES = 32;
 const MAX_SONG_MS = 65535; // song times are stored as 16-bit milliseconds
 
@@ -68,6 +84,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   authentication: 'Signed in',
   auth_failure: 'Sign-in failed',
   key_rotation: 'Lock refreshed',
+  lock_changed: 'Switched from a passphrase to a tune',
   counter_mismatch: 'Warning: this key may have been copied',
   service_register: 'App or website connected',
   service_auth: 'Signed in to an app or website',
@@ -82,11 +99,15 @@ let lastSongHash: string | null = null; // base64 hash for the 6-digit codes
 let lastTime = performance.now();
 let songClearTimeout: ReturnType<typeof setTimeout> | null = null;
 let cooldownInterval: ReturnType<typeof setInterval> | null = null;
-let totpInterval: ReturnType<typeof setInterval> | null = null;
+
+type Lock = NonNullable<MusikeyCredential['lock']> | 'passphrase'; // keys made before tunes use a passphrase
+let signinLock: Lock = 'tune';
+let signinPad: TunePad;
+let askPad: TunePad;
+let passkeyPad: TunePad;
 
 let midiManager: MidiManager | null = null;
 let midiMode = false;
-let midiAudioCtx: AudioContext | null = null;
 
 function el<T extends HTMLElement = HTMLElement>(id: string): T {
   const found = document.getElementById(id);
@@ -122,9 +143,10 @@ function setBusy(value: boolean): void {
   for (const id of [
     'tabSignin', 'tabCreate', 'enrollBtn', 'authBtn', 'midiBtn', 'midiRecordBtn',
     'exportBtn', 'importBtn', 'deleteBtn', 'syncExportBtn', 'auditBtn',
-    'addServiceBtn', 'manualChallengeBtn',
+    'addServiceBtn', 'manualChallengeBtn', 'switchBtn', 'backupNowBtn',
   ]) button(id).disabled = value;
   select('userList').disabled = value;
+  signinPad.enabled = !value;
 }
 
 function showTab(tab: 'signin' | 'create'): void {
@@ -139,9 +161,32 @@ function showTab(tab: 'signin' | 'create'): void {
 function switchTab(tab: 'signin' | 'create'): void {
   stopCooldown();
   setStatus('');
+  show('backupNowBtn', false);
   showTab(tab);
   if (tab === 'create') input('username').focus();
-  else if (selectedKey()) input('signinPass').focus();
+  else if (selectedKey()) focusSignin();
+}
+
+async function lockOf(name: string): Promise<Lock> {
+  return (await window.musikeyStore.getCredential(name))?.lock ?? 'passphrase';
+}
+
+function focusSignin(): void {
+  el(signinLock === 'tune' ? 'signinPad' : 'signinPass').focus();
+}
+
+/** Show the piano or the passphrase box, whichever opens the selected key. */
+async function updateSigninLock(): Promise<void> {
+  // Cleared before the wait below, so notes played straight away are kept
+  signinPad.clear();
+  input('signinPass').value = '';
+  const name = selectedKey();
+  const lock = name ? await lockOf(name) : 'tune';
+  if (name !== selectedKey()) return; // another key was picked meanwhile
+  signinLock = lock;
+  show('signinTuneField', lock === 'tune');
+  show('signinPassField', lock === 'passphrase');
+  show('switchTool', name !== '' && lock === 'passphrase');
 }
 
 function updateKeyTools(): void {
@@ -162,6 +207,7 @@ async function refreshUserList(selectName?: string): Promise<string[]> {
   show('noKeys', users.length === 0);
   show('signinForm', users.length > 0);
   updateKeyTools();
+  await updateSigninLock();
   await loadServices();
   return users;
 }
@@ -172,8 +218,12 @@ async function refreshUserList(selectName?: string): Promise<string[]> {
 const DIALOG_CANCEL: [string, string][] = [
   ['confirmDialog', 'confirmCancel'],
   ['askDialog', 'askCancel'],
+  ['tuneDialog', 'tuneCancel'],
+  ['learnDialog', 'learnCancel'],
+  ['passkeyDialog', 'passkeyCancel'],
   ['challengeDialog', 'challengeCancel'],
   ['totpDialog', 'totpCancel'],
+  ['codeSetupDialog', 'codeSetupCancel'],
   ['fingerprintDialog', 'fpDeny'],
   ['serviceChallengeDialog', 'challengeDenyBtn'],
   ['serviceRegDialog', 'serviceRegCancel'],
@@ -220,27 +270,30 @@ async function askPassphrase(title: string, message: string): Promise<string | n
   return value;
 }
 
-// --- Passphrase rules ---
-
-interface PassphraseCheck {
-  longEnough: boolean;
-  mixed: boolean;
-  ok: boolean;
+/** The secret for a complete tune, or undefined after saying how many notes are missing. */
+function readPad(pad: TunePad, length: number, complain: (message: string) => void): string | undefined {
+  if (pad.notes.length === length) return tuneSecret(pad.notes);
+  complain(`The tune has ${length} notes, and you've played ${pad.notes.length}.`);
+  return undefined;
 }
 
-function checkPassphrase(passphrase: string): PassphraseCheck {
-  const kinds = [/[A-Z]/, /[a-z]/, /[0-9]/, /[^A-Za-z0-9]/];
-  const longEnough = passphrase.length >= 12;
-  const mixed = kinds.filter(kind => kind.test(passphrase)).length >= 3;
-  return { longEnough, mixed, ok: longEnough && mixed };
+async function askTune(title: string, message: string, length: number): Promise<string | null> {
+  el('tuneTitle').textContent = title;
+  el('tuneMsg').textContent = message;
+  setError('tuneError', '');
+  askPad.setSound(false);
+  askPad.setLength(length);
+  const secret = await runDialog<string | null>('tuneDialog', 'tuneOk', 'tuneCancel', 'askPad',
+    () => readPad(askPad, length, problem => setError('tuneError', problem)), null);
+  askPad.clear();
+  return secret;
 }
 
-function updatePassphraseRules(): void {
-  const first = input('passphrase').value;
-  const check = checkPassphrase(first);
-  el('ruleLength').classList.toggle('ok', check.longEnough);
-  el('ruleMix').classList.toggle('ok', check.mixed);
-  el('ruleMatch').classList.toggle('ok', first !== '' && first === input('passphrase2').value);
+/** Ask for whatever opens this key. */
+async function askKeySecret(title: string, name: string): Promise<string | null> {
+  return await lockOf(name) === 'tune'
+    ? askTune(title, `Play the tune for "${name}".`, TUNE_LENGTH)
+    : askPassphrase(title, `Type the passphrase for "${name}".`);
 }
 
 // Credential integrity hash
@@ -276,25 +329,6 @@ async function verifyIntegrity(cred: MusikeyCredential): Promise<boolean> {
 }
 
 // --- MIDI helpers ---
-
-/** Play a short sine tone for real-time MIDI feedback */
-function playMidiNote(note: number, velocity: number): void {
-  if (!midiAudioCtx) midiAudioCtx = new AudioContext();
-  if (midiAudioCtx.state === 'suspended') midiAudioCtx.resume();
-  const freq = 440 * Math.pow(2, (note - 69) / 12);
-  const osc = midiAudioCtx.createOscillator();
-  const gain = midiAudioCtx.createGain();
-  const amp = (velocity / 127) * 0.2;
-  osc.type = 'sine';
-  osc.frequency.value = freq;
-  const now = midiAudioCtx.currentTime;
-  gain.gain.setValueAtTime(0, now);
-  gain.gain.linearRampToValueAtTime(amp, now + 0.01);
-  gain.gain.linearRampToValueAtTime(0, now + 0.3);
-  osc.connect(gain).connect(midiAudioCtx.destination);
-  osc.start(now);
-  osc.stop(now + 0.3);
-}
 
 /** Detect the best-matching scale from pitch classes in recorded events */
 function detectScale(events: import('../core/types').MusikeyEvent[]): { scale: MusikeyScale; rootNote: number } {
@@ -423,12 +457,8 @@ function setMidiMode(on: boolean): void {
   show('enrollBtn', !on);
   const toggle = button('midiBtn');
   toggle.setAttribute('aria-pressed', String(on));
-  toggle.textContent = on ? 'Let MusiKey write the song instead' : 'Play my own melody on a MIDI keyboard';
+  toggle.textContent = on ? 'Let MusiKey write the song instead' : 'Record my own song on a MIDI keyboard';
   el('midiNoteCount').textContent = `Play at least ${MIN_MIDI_NOTES} notes`;
-  if (!on && midiAudioCtx) {
-    midiAudioCtx.close().catch(() => {});
-    midiAudioCtx = null;
-  }
 }
 
 async function toggleMidiMode(): Promise<void> {
@@ -471,7 +501,7 @@ async function handleMidiRecord(): Promise<void> {
     }
     midiManager.onNote = (note, velocity) => {
       highlightNote(note);
-      playMidiNote(note, velocity);
+      playTone(note, velocity);
       updateMidiCount(midiManager!.noteCount);
     };
     midiManager.onEventCaptured = updateMidiCount;
@@ -503,29 +533,70 @@ async function handleMidiRecord(): Promise<void> {
     return;
   }
   const form = await readCreateForm();
-  if (form) await createKey(form.name, form.passphrase, song, analysis, 'MIDI enrollment');
+  if (form) await teachAndCreate(form.name, song, analysis, 'MIDI enrollment');
 }
 
 // --- Creating a key ---
 
+function setReveal(toggle: HTMLButtonElement, reveal: boolean): void {
+  for (const id of toggle.dataset.reveal!.split(' ')) input(id).type = reveal ? 'text' : 'password';
+  toggle.textContent = reveal ? 'Hide' : 'Show';
+}
+
+/** Link an authenticator app, and only continue once it shows a correct code. */
+function setUpCodes(name: string, songHash: string): Promise<boolean> {
+  const setupKey = totpSetupKey(songHash);
+  const label = encodeURIComponent(Array.from(name).slice(0, 20).join(''));
+  drawQr(canvas('codeSetupQr'), `otpauth://totp/MusiKey:${label}?secret=${setupKey}&issuer=MusiKey`);
+  el('codeSetupKey').textContent = setupKey.match(/.{1,4}/g)!.join(' ');
+  const field = input('codeSetupInput');
+  field.value = '';
+  setError('codeSetupError', '');
+
+  return new Promise(resolve => {
+    const finish = (ok: boolean) => {
+      show('codeSetupDialog', false);
+      button('codeSetupOk').onclick = null;
+      button('codeSetupCancel').onclick = null;
+      el('codeSetupKey').textContent = '';
+      canvas('codeSetupQr').width = 0;
+      resolve(ok);
+    };
+    button('codeSetupCancel').onclick = () => finish(false);
+    button('codeSetupOk').onclick = async () => {
+      const code = field.value.trim();
+      if (/^\d{6}$/.test(code) && await verifyTOTP(songHash, code)) {
+        finish(true);
+        return;
+      }
+      setError('codeSetupError', "That code isn't right. Wait for a new one and try again. If it keeps failing, check that your phone and computer show the same time.");
+      field.select();
+    };
+    show('codeSetupDialog', true);
+    field.focus();
+  });
+}
+
 /** Read and check the create form. Shows what to fix and returns null if something is wrong. */
-async function readCreateForm(): Promise<{ name: string; passphrase: string } | null> {
+async function readCreateForm(): Promise<{ name: string } | null> {
   const name = input('username').value.trim();
-  const passphrase = input('passphrase').value;
-  const problem = (message: string, focusId: string): null => {
+  const problem = (message: string): null => {
     setStatus(message, 'error');
-    input(focusId).focus();
+    input('username').focus();
     return null;
   };
-
-  if (!name) return problem('Give your key a name first.', 'username');
+  if (!name) return problem('Give your key a name first.');
   const users = await window.musikeyStore.listUsers();
-  if (users.includes(name)) return problem(`You already have a key called "${name}". Pick a different name.`, 'username');
-  const check = checkPassphrase(passphrase);
-  if (!check.longEnough) return problem('Your passphrase needs at least 12 characters.', 'passphrase');
-  if (!check.mixed) return problem('Mix at least 3 kinds of characters: capital letters, small letters, numbers, symbols.', 'passphrase');
-  if (passphrase !== input('passphrase2').value) return problem("The two passphrases don't match. Type the second one again.", 'passphrase2');
-  return { name, passphrase };
+  if (users.includes(name)) return problem(`You already have a key called "${name}". Pick a different name.`);
+  return { name };
+}
+
+/** Teach the user their new tune, then lock the song with it. */
+async function teachAndCreate(name: string, song: MusikeySong, analysis: MusikeyAnalysis, auditNote: string): Promise<void> {
+  setStatus('');
+  const secret = await learnTune('sign-in');
+  if (secret) await createKey(name, secret, song, analysis, auditNote);
+  else setStatus('Your key was not created.', 'warn');
 }
 
 /** Write songs until one passes the musicality check and fits the stored time range. */
@@ -549,7 +620,7 @@ async function doEnroll(): Promise<void> {
     setStatus("MusiKey couldn't write a good song in that style. Try again, or pick another style.", 'error');
     return;
   }
-  await createKey(form.name, form.passphrase, composed.song, composed.analysis, 'Initial enrollment');
+  await teachAndCreate(form.name, composed.song, composed.analysis, 'Initial enrollment');
 }
 
 function serializeSong(song: MusikeySong): ArrayBuffer {
@@ -569,26 +640,36 @@ function hashSong(song: MusikeySong): Promise<ArrayBuffer> {
   return crypto.subtle.digest('SHA-256', serializeSong(song));
 }
 
-async function createKey(name: string, passphrase: string, song: MusikeySong, analysis: MusikeyAnalysis, auditNote: string): Promise<void> {
+async function createKey(name: string, secret: string, song: MusikeySong, analysis: MusikeyAnalysis, auditNote: string): Promise<void> {
   setBusy(true);
   hideSong();
-  setStatus('Locking your song with your passphrase. This takes a few seconds.', 'busy');
-  await new Promise(r => setTimeout(r, 100));
+  show('backupNowBtn', false);
 
   try {
-    const { scrambled, error } = await scramble(song, passphrase, config.scrambleIterations);
+    const wantsCode = input('mfaTotp').checked;
+    if (wantsCode) {
+      setStatus('');
+      if (!(await setUpCodes(name, bytesToBase64(await hashSong(song))))) {
+        setStatus('Your key was not created, because the phone setup was cancelled.', 'warn');
+        return;
+      }
+    }
+
+    setStatus('Locking your song with your tune. This takes a few seconds.', 'busy');
+    await new Promise(r => setTimeout(r, 100));
+    const { scrambled, error } = await scramble(song, secret, config.scrambleIterations);
     if (error !== MusikeyError.OK) {
       setStatus("Your key couldn't be created because locking the song failed. Please try again.", 'error');
       return;
     }
 
-    const wantsCode = input('mfaTotp').checked;
     const mfa: NonNullable<MusikeyCredential['mfa']> = {};
     if (input('mfaChallengeResponse').checked) mfa.challengeResponse = true;
     if (wantsCode) mfa.totp = true;
 
     const credential: MusikeyCredential = {
       userId: name,
+      lock: 'tune',
       scrambledSong: scrambled,
       scale: song.scale,
       rootNote: song.rootNote,
@@ -616,7 +697,7 @@ async function createKey(name: string, passphrase: string, song: MusikeySong, an
           pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
           attestation: 'direct',
         },
-        passphrase,
+        secret,
         config.scrambleIterations
       );
       credential.webauthn = webauthnCredential;
@@ -635,14 +716,14 @@ async function createKey(name: string, passphrase: string, song: MusikeySong, an
     await window.musikeyStore.saveCredential(credential);
 
     el<HTMLFormElement>('createForm').reset();
-    updatePassphraseRules();
+    localStorage.setItem(LAST_KEY, name);
     if (midiMode) setMidiMode(false);
     await refreshUserList(name);
 
     await openSong(name, song, analysis);
-    if (wantsCode) startTotpDisplay(name);
     pulseSuccess();
     setStatus(`Your key "${name}" is ready, and this is its song. From now on, use the Sign in tab.`, 'ok');
+    show('backupNowBtn', true);
   } catch {
     setStatus("Your key couldn't be saved. Please try again.", 'error');
   } finally {
@@ -652,9 +733,13 @@ async function createKey(name: string, passphrase: string, song: MusikeySong, an
 
 // --- The song card ---
 
+function bytesToBase64(buffer: ArrayBuffer): string {
+  return btoa(String.fromCharCode(...new Uint8Array(buffer)));
+}
+
 async function drawPicture(song: MusikeySong, target: HTMLCanvasElement): Promise<string> {
   const hash = await hashSong(song);
-  lastSongHash = btoa(String.fromCharCode(...new Uint8Array(hash)));
+  lastSongHash = bytesToBase64(hash);
   renderFingerprint(target.getContext('2d')!, await computeSongFingerprint(hash), target.width, target.height);
   return Array.from(new Uint8Array(hash).slice(0, 4)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
@@ -724,27 +809,6 @@ function stopPlayback(): void {
   button('playBtn').textContent = 'Play';
 }
 
-/** Codes stay visible after the song is put away: they are needed for the next sign-in. */
-function startTotpDisplay(name: string): void {
-  const secret = lastSongHash;
-  if (!secret) return;
-  if (totpInterval) clearInterval(totpInterval);
-  el('totpName').textContent = name;
-  show('totpDisplay', true);
-  const update = async () => {
-    el('totpCode').textContent = await generateTOTP(secret);
-    el('totpCountdown').textContent = `${getTimeRemaining()}s`;
-  };
-  update();
-  totpInterval = setInterval(update, 1000);
-}
-
-function stopTotpDisplay(): void {
-  if (totpInterval) clearInterval(totpInterval);
-  totpInterval = null;
-  show('totpDisplay', false);
-}
-
 // --- Signing in ---
 
 /** Seconds left before another try is allowed (doubles with each wrong try). */
@@ -769,7 +833,7 @@ function startCooldown(seconds: number, reason: string, triesLeft: number): void
     if (remaining <= 0) {
       stopCooldown();
       setStatus(`${reason} ${tries} You can try again now.`, 'warn');
-      input('signinPass').focus();
+      focusSignin();
       return;
     }
     button('authBtn').disabled = true;
@@ -785,7 +849,7 @@ function lockedMessage(name: string): string {
 }
 
 /** Count a wrong try, then lock the key or start the waiting time. */
-async function recordFailure(credential: MusikeyCredential, reason: string): Promise<() => void> {
+async function recordFailure(credential: MusikeyCredential, reason: string): Promise<SignInResult> {
   credential.failedAttempts++;
   credential.lastFailedTimestamp = Date.now();
   shakeFailure();
@@ -794,11 +858,11 @@ async function recordFailure(credential: MusikeyCredential, reason: string): Pro
     (credential as any)._selfDestruct = true;
     await window.musikeyStore.saveCredential(credential);
     await refreshUserList();
-    return () => setStatus(lockedMessage(credential.userId), 'error');
+    return { ok: false, show: () => setStatus(lockedMessage(credential.userId), 'error') };
   }
   await window.musikeyStore.saveCredential(credential);
   const wait = getCooldownRemaining(credential);
-  return () => startCooldown(wait, reason, config.maxFailedAttempts - credential.failedAttempts);
+  return { ok: false, show: () => startCooldown(wait, reason, config.maxFailedAttempts - credential.failedAttempts) };
 }
 
 function askSongQuestion(challenge: MusicChallenge): Promise<boolean> {
@@ -856,32 +920,46 @@ async function runExtraSteps(credential: MusikeyCredential, song: MusikeySong): 
 async function doAuthenticate(): Promise<void> {
   if (busy || cooldownInterval) return;
   const name = selectedKey();
-  const passphrase = input('signinPass').value;
   if (!name) return;
-  if (!passphrase) {
-    setStatus('Type your passphrase first.', 'error');
-    input('signinPass').focus();
+  let secret: string | undefined;
+  if (signinLock === 'tune') {
+    secret = readPad(signinPad, TUNE_LENGTH, message => setStatus(message, 'error'));
+  } else {
+    secret = input('signinPass').value || undefined;
+    if (!secret) setStatus('Type your passphrase first.', 'error');
+  }
+  if (!secret) {
+    focusSignin();
     return;
   }
 
   setBusy(true);
   hideSong();
-  let after: () => void;
-  try {
-    after = await authenticate(name, passphrase);
-  } catch {
-    after = () => setStatus('Something went wrong while signing in. Please try again.', 'error');
-  }
+  signinPad.clear();
+  const result = await tryAuthenticate(name, secret);
   input('signinPass').value = '';
   setBusy(false);
-  after();
+  result.show();
 }
 
-/** Runs every sign-in check in order. Returns what to show once the form is usable again. */
-async function authenticate(name: string, passphrase: string): Promise<() => void> {
-  const fail = (message: string) => {
+interface SignInResult {
+  ok: boolean;
+  show: () => void; // tells the user, once the form is usable again
+}
+
+async function tryAuthenticate(name: string, secret: string): Promise<SignInResult> {
+  try {
+    return await authenticate(name, secret);
+  } catch {
+    return { ok: false, show: () => setStatus('Something went wrong while signing in. Please try again.', 'error') };
+  }
+}
+
+/** Runs every sign-in check in order. */
+async function authenticate(name: string, secret: string): Promise<SignInResult> {
+  const fail = (message: string): SignInResult => {
     shakeFailure();
-    return () => setStatus(message, 'error');
+    return { ok: false, show: () => setStatus(message, 'error') };
   };
 
   const credential = await window.musikeyStore.getCredential(name);
@@ -890,7 +968,7 @@ async function authenticate(name: string, passphrase: string): Promise<() => voi
 
   const cooldown = getCooldownRemaining(credential);
   if (cooldown > 0) {
-    return () => startCooldown(cooldown, 'Too soon after a wrong passphrase.', config.maxFailedAttempts - credential.failedAttempts);
+    return { ok: false, show: () => startCooldown(cooldown, `Too soon after a wrong ${credential.lock ?? 'passphrase'}.`, config.maxFailedAttempts - credential.failedAttempts) };
   }
   if (!(await verifyIntegrity(credential))) {
     return fail('This key has been changed or damaged, so MusiKey won\'t open it. If you have a backup, restore it.');
@@ -901,8 +979,8 @@ async function authenticate(name: string, passphrase: string): Promise<() => voi
   await new Promise(r => setTimeout(r, 100));
 
   credential.authAttempts++;
-  const { song, error } = await descramble(credential.scrambledSong, passphrase);
-  if (error !== MusikeyError.OK || !song) return recordFailure(credential, "That passphrase isn't right.");
+  const { song, error } = await descramble(credential.scrambledSong, secret);
+  if (error !== MusikeyError.OK || !song) return recordFailure(credential, `That ${credential.lock ?? 'passphrase'} isn't right.`);
 
   // Restore song metadata from credential
   song.scale = credential.scale;
@@ -920,7 +998,7 @@ async function authenticate(name: string, passphrase: string): Promise<() => voi
   credential.failedAttempts = 0;
   credential.lastAuthTimestamp = Date.now();
   const needsMigration = !credential.scrambledSong.kdfType || credential.scrambledSong.kdfType === 'pbkdf2-scrypt';
-  const { scrambled: rotated, error: rotateError } = await reencrypt(song, passphrase, config.scrambleIterations);
+  const { scrambled: rotated, error: rotateError } = await reencrypt(song, secret, config.scrambleIterations);
   if (rotateError === MusikeyError.OK) {
     credential.scrambledSong = rotated;
     credential.keyVersion = (credential.keyVersion || 0) + 1;
@@ -951,7 +1029,7 @@ async function authenticate(name: string, passphrase: string): Promise<() => voi
       const challenge = webauthnChallenge();
       const { response } = await webauthnAuthenticate(
         { rpId: credential.webauthn.rpId, challenge },
-        credential.webauthn, passphrase, config.scrambleIterations
+        credential.webauthn, secret, config.scrambleIterations
       );
       const result = await verifyAssertion(
         response, credential.webauthn.publicKeyJwk, challenge,
@@ -972,7 +1050,7 @@ async function authenticate(name: string, passphrase: string): Promise<() => voi
       cloneWarning = result.cloneWarning;
       credential.webauthn.signCount = result.newSignCount;
       try {
-        credential.webauthn = await reencryptPrivateKey(credential.webauthn, passphrase, config.scrambleIterations);
+        credential.webauthn = await reencryptPrivateKey(credential.webauthn, secret, config.scrambleIterations);
       } catch {
         // Private key re-encryption failed — keep existing encryption
       }
@@ -1002,12 +1080,14 @@ async function authenticate(name: string, passphrase: string): Promise<() => voi
   await window.musikeyStore.saveCredential(credential);
 
   await openSong(name, song, analysis);
-  if (credential.mfa?.totp) startTotpDisplay(name);
-  else stopTotpDisplay();
+  localStorage.setItem(LAST_KEY, name);
   pulseSuccess();
-  return () => cloneWarning
-    ? setStatus(`You're signed in as "${name}", but this key may have been copied and used somewhere else.`, 'warn')
-    : setStatus(`You're signed in as "${name}".`, 'ok');
+  return {
+    ok: true,
+    show: () => cloneWarning
+      ? setStatus(`You're signed in as "${name}", but this key may have been copied and used somewhere else.`, 'warn')
+      : setStatus(`You're signed in as "${name}".`, 'ok'),
+  };
 }
 
 // --- Backups and key settings ---
@@ -1019,7 +1099,10 @@ async function saveFile(suggestedName: string, data: string, done: string): Prom
     return;
   }
   const ok = await window.musikeyStore.writeFile(filePath, data);
-  if (ok) setStatus(done, 'ok');
+  if (ok) {
+    show('backupNowBtn', false);
+    setStatus(done, 'ok');
+  }
   else setStatus("The backup couldn't be saved there. Try a different folder.", 'error');
 }
 
@@ -1030,31 +1113,100 @@ async function doExport(): Promise<void> {
     setStatus(`MusiKey couldn't find the key "${name}".`, 'error');
     return;
   }
-  await saveFile(`${name}.musikey`, json, `"${name}" is backed up. You'll still need its passphrase to use it.`);
+  await saveFile(`${name}-quick-copy.musikey`, json, `"${name}" is copied. This copy only opens on this computer.`);
 }
 
 async function doBackupAll(): Promise<void> {
-  const users = await window.musikeyStore.listUsers();
-  const password = await askPassphrase('Choose a backup password', "You'll need this password to restore the backup.");
-  if (!password) return;
-  const again = await askPassphrase('Type the backup password again', 'This makes sure there are no typing mistakes.');
-  if (!again) return;
-  if (again !== password) {
-    setStatus("The two backup passwords didn't match. Nothing was saved.", 'error');
+  setStatus('');
+  const secret = await learnTune('recovery');
+  if (!secret) {
+    setStatus('Backup cancelled.');
     return;
   }
-
   setStatus('Preparing your backup.', 'busy');
-  const credentials: any[] = [];
-  for (const user of users) {
-    const json = await window.musikeyStore.exportCredential(user);
-    if (json) credentials.push(JSON.parse(json));
-  }
-  const bundle = await createSyncBundle(credentials, password);
-  await saveFile('musikey-backup.musikey', bundle, `Backed up ${credentials.length} ${credentials.length === 1 ? 'key' : 'keys'}.`);
+  const count = (await window.musikeyStore.listUsers()).length;
+  const text = await window.musikeyStore.createBackup(secret);
+  await saveFile('musikey-backup.musikey', text,
+    `Backed up ${count} ${count === 1 ? 'key' : 'keys'}. You can restore this file on any computer with MusiKey, using its recovery tune.`);
 }
 
-/** Restore either kind of backup: one key, or a password-protected file of keys. */
+/** Replace the passphrase on an older key with a tune, including on everything connected to it. */
+async function doSwitchToTune(): Promise<void> {
+  if (busy || cooldownInterval) return;
+  const name = selectedKey();
+  const passphrase = await askPassphrase('Switch to a tune', `Type the passphrase for "${name}" one last time.`);
+  if (!passphrase) return;
+
+  setBusy(true);
+  hideSong();
+  let done = () => setStatus(`"${name}" couldn't be switched. It still opens with its passphrase.`, 'error');
+  try {
+    const result = await tryAuthenticate(name, passphrase);
+    if (!result.ok) {
+      done = result.show;
+      return;
+    }
+    hideSong();
+    setStatus('');
+    const secret = await learnTune('sign-in');
+    if (!secret) {
+      done = () => setStatus(`"${name}" still opens with its passphrase.`, 'warn');
+      return;
+    }
+    setStatus('Changing the lock. This takes a few seconds.', 'busy');
+    // Everything is locked again first and saved in one go, so a problem part-way changes nothing
+    const credential = (await window.musikeyStore.getCredential(name))!;
+    const { song } = await descramble(credential.scrambledSong, passphrase);
+    const { scrambled, error } = await reencrypt(song!, secret, config.scrambleIterations);
+    if (error !== MusikeyError.OK) throw new Error('Locking failed');
+    credential.scrambledSong = scrambled;
+    if (credential.webauthn) {
+      credential.webauthn = await reencryptPrivateKey(credential.webauthn, passphrase, config.scrambleIterations, secret);
+    }
+    const services = [];
+    for (const service of credential.services ?? []) {
+      services.push(await reencryptPrivateKey(service, passphrase, config.scrambleIterations, secret));
+    }
+    if (credential.services) credential.services = services;
+    credential.lock = 'tune';
+    appendAuditEntry(credential, await createAuditEntry('lock_changed', credential.webauthn?.rpId || 'musikey.local',
+      credential.webauthn?.credentialId || name, name, credential.webauthn?.signCount, 'Passphrase replaced by a tune', credential.auditLog));
+    credential.integrityHash = await computeIntegrityHash(credential);
+    await window.musikeyStore.saveCredential(credential);
+    await refreshUserList(name);
+    done = () => {
+      setStatus(`"${name}" now opens with your tune. Make a new backup, because older ones still use the passphrase.`, 'ok');
+      show('backupNowBtn', true);
+    };
+  } catch {
+    // The saved key hasn't been touched
+  } finally {
+    setBusy(false);
+    done();
+  }
+}
+
+/** Ask before a restore replaces keys that are already here. */
+async function confirmReplacing(names: string[]): Promise<boolean> {
+  const existing = await window.musikeyStore.listUsers();
+  const replacing = names.filter(name => existing.includes(name));
+  if (replacing.length === 0) return true;
+  const ok = await askConfirm(
+    'Replace existing keys?',
+    `You already have: ${replacing.join(', ')}. Restoring replaces them with the versions in the backup.`,
+    'Replace');
+  if (!ok) setStatus('Nothing was restored.');
+  return ok;
+}
+
+async function finishRestore(restored: number, total: number, firstName?: string): Promise<void> {
+  hideSong();
+  await refreshUserList(firstName);
+  if (restored === total) setStatus(`Restored ${restored} ${restored === 1 ? 'key' : 'keys'}. Sign in the same way as before.`, 'ok');
+  else setStatus(`Restored ${restored} of ${total} keys. The others were damaged.`, 'warn');
+}
+
+/** Restore a full backup, a quick copy of one key, or a full backup from an older version. */
 async function doRestore(): Promise<void> {
   const text = await window.musikeyStore.showOpenDialog();
   if (!text) return;
@@ -1065,6 +1217,26 @@ async function doRestore(): Promise<void> {
   } catch {
     parsed = null;
   }
+  if (parsed?.format === 'musikey-backup') {
+    const byTune = parsed.lock === 'tune';
+    const secret = byTune
+      ? await askTune('Play the recovery tune', "It's on the paper you kept when you made this backup.", RECOVERY_LENGTH)
+      : await askPassphrase('Enter the backup password', "It's the one you chose when you made this backup.");
+    if (!secret) return;
+    setStatus('Opening your backup.', 'busy');
+    const names = await window.musikeyStore.openBackup(text, secret);
+    if (!names) {
+      setStatus(`The backup couldn't be opened. Check the ${byTune ? 'recovery tune' : 'password'} and try again.`, 'error');
+      return;
+    }
+    if (!(await confirmReplacing(names))) {
+      await window.musikeyStore.forgetBackup();
+      return;
+    }
+    await finishRestore(await window.musikeyStore.restoreBackup(), names.length, names[0]);
+    return;
+  }
+
   let credentials: any[];
   if (typeof parsed?.data === 'string' && typeof parsed?.integrityHash === 'string') {
     const password = await askPassphrase('Enter the backup password', "It's the one you chose when you made this backup.");
@@ -1077,32 +1249,22 @@ async function doRestore(): Promise<void> {
     }
     credentials = result.credentials;
   } else if (typeof parsed?.userId === 'string') {
+    if (parsed.madeOn && parsed.madeOn !== await window.musikeyStore.getDeviceId()) {
+      setStatus('This quick copy only opens on the computer where it was made. On that computer, use "Back up all" to make a file that opens here.', 'error');
+      return;
+    }
     credentials = [parsed];
   } else {
     setStatus("That file isn't a MusiKey backup.", 'error');
     return;
   }
 
-  const existing = await window.musikeyStore.listUsers();
-  const replacing = credentials.map(c => c?.userId).filter(id => existing.includes(id));
-  if (replacing.length > 0) {
-    const ok = await askConfirm(
-      'Replace existing keys?',
-      `You already have: ${replacing.join(', ')}. Restoring replaces them with the versions in the backup.`,
-      'Replace');
-    if (!ok) {
-      setStatus('Nothing was restored.');
-      return;
-    }
-  }
-
+  if (!(await confirmReplacing(credentials.map(credential => credential?.userId)))) return;
   let restored = 0;
   for (const credential of credentials) {
     if (await window.musikeyStore.importCredential(JSON.stringify(credential))) restored++;
   }
-  await refreshUserList(credentials[0]?.userId);
-  if (restored === credentials.length) setStatus(`Restored ${restored} ${restored === 1 ? 'key' : 'keys'}.`, 'ok');
-  else setStatus(`Restored ${restored} of ${credentials.length} keys. The others were damaged.`, 'warn');
+  await finishRestore(restored, credentials.length, credentials[0]?.userId);
 }
 
 async function doDelete(): Promise<void> {
@@ -1114,7 +1276,6 @@ async function doDelete(): Promise<void> {
   if (!ok) return;
   await window.musikeyStore.deleteCredential(name);
   hideSong();
-  stopTotpDisplay();
   await refreshUserList();
   setStatus(`"${name}" was deleted.`);
 }
@@ -1176,7 +1337,7 @@ async function loadServices(): Promise<void> {
     const detail = document.createElement('div');
     detail.className = 'hint';
     const last = service.lastAuthAt ? `last used ${new Date(service.lastAuthAt).toLocaleDateString()}` : 'not used yet';
-    detail.textContent = `${service.rpId}, ${last}`;
+    detail.textContent = service.kind === 'passkey' ? `Passkey for ${service.userId}, ${last}` : `${service.rpId}, ${last}`;
     info.append(title, detail);
 
     const test = document.createElement('button');
@@ -1187,6 +1348,8 @@ async function loadServices(): Promise<void> {
     remove.className = 'btn btn-danger';
     remove.textContent = 'Remove';
     remove.onclick = () => removeService(service);
+    // Passkeys are tested by the website itself
+    test.hidden = service.kind === 'passkey';
     card.append(info, test, remove);
     list.appendChild(card);
   }
@@ -1203,7 +1366,7 @@ async function logServiceEvent(name: string, action: 'service_auth' | 'service_r
 async function testService(service: any): Promise<void> {
   if (busy) return;
   const name = selectedKey();
-  const passphrase = await askPassphrase(`Test ${service.serviceName}`, `Type the passphrase for "${name}".`);
+  const passphrase = await askKeySecret(`Test ${service.serviceName}`, name);
   if (!passphrase) return;
 
   setBusy(true);
@@ -1225,7 +1388,7 @@ async function testService(service: any): Promise<void> {
     if (result.verified) setStatus(`Your key for ${service.serviceName} works. This test didn't contact ${service.rpId}.`, 'ok');
     else setStatus(`The test for ${service.serviceName} failed. Try removing it and connecting it again.`, 'error');
   } catch {
-    setStatus(`The test for ${service.serviceName} didn't work. Check your passphrase and try again.`, 'error');
+    setStatus(`The test for ${service.serviceName} didn't work. Check your tune or passphrase and try again.`, 'error');
   } finally {
     setBusy(false);
   }
@@ -1298,7 +1461,7 @@ async function submitService(name: string, requestId: string | null): Promise<vo
     return;
   }
   setError('serviceRegError', '');
-  const passphrase = await askPassphrase(`Connect ${serviceName}`, `Type the passphrase for "${name}".`);
+  const passphrase = await askKeySecret(`Connect ${serviceName}`, name);
   if (!passphrase) return;
 
   show('serviceRegDialog', false);
@@ -1322,7 +1485,7 @@ async function submitService(name: string, requestId: string | null): Promise<vo
       });
     }
     await loadServices();
-    setStatus(`${serviceName} is connected. Use Test to check your passphrase works with it.`, 'ok');
+    setStatus(`${serviceName} is connected. Use Test to check it works.`, 'ok');
   } catch {
     if (requestId) window.musikeyStore.sendProtocolRegisterResponse({ requestId, error: 'Registration failed' });
     setStatus(`${serviceName} couldn't be connected. Please try again.`, 'error');
@@ -1407,12 +1570,12 @@ function openChallengeDialog(challenge: ProtocolChallenge | null, requestId: str
 async function signRequest(name: string, request: ProtocolChallenge): Promise<any | null> {
   setError('challengeError', '');
   const services = await window.musikeyStore.getServices(name);
-  const service = services.find((s: any) => s.rpId === request.rpId);
+  const service = services.find((s: any) => s.rpId === request.rpId && s.kind !== 'passkey');
   if (!service) {
     setError('challengeError', `"${name}" isn't connected to ${request.rpId}. Connect it first.`);
     return null;
   }
-  const passphrase = await askPassphrase(`Sign in to ${service.serviceName}`, `Type the passphrase for "${name}".`);
+  const passphrase = await askKeySecret(`Sign in to ${service.serviceName}`, name);
   if (!passphrase) return null;
   try {
     const { assertion, newSignCount } = await signProtocolChallenge(request, service, passphrase, config.scrambleIterations);
@@ -1423,9 +1586,165 @@ async function signRequest(name: string, request: ProtocolChallenge): Promise<an
     await loadServices();
     return assertion;
   } catch {
-    setError('challengeError', "That didn't work. Check your passphrase and try again.");
+    setError('challengeError', "That didn't work. Check your tune or passphrase and try again.");
     return null;
   }
+}
+
+// --- Passkeys for websites, asked for by the browser extension ---
+
+let passkeyRequestId: string | null = null;
+
+function answerPasskey(requestId: string, outcome: object): void {
+  if (passkeyRequestId !== requestId) return;
+  passkeyRequestId = null;
+  window.musikeyStore.answerPasskey(requestId, outcome);
+}
+
+function anyDialogOpen(): boolean {
+  return DIALOG_CANCEL.some(([id]) => !el(id).hidden);
+}
+
+async function onBrowserConnect(requestId: string): Promise<void> {
+  if (busy || anyDialogOpen()) {
+    window.musikeyStore.answerPasskey(requestId, { outcome: 'denied' });
+    return;
+  }
+  passkeyRequestId = requestId;
+  window.musikeyStore.showForPasskey();
+  const ok = await askConfirm('Connect your browser?',
+    'This lets the MusiKey browser extension ask for your passkeys. Only connect if you just clicked Connect in the extension.', 'Connect');
+  answerPasskey(requestId, { outcome: ok ? 'ok' : 'denied' });
+  if (ok) setStatus('Your browser is connected. Websites can now offer to use MusiKey as a passkey.', 'ok');
+}
+
+interface PasskeyChoice {
+  name: string;
+  service: any | null; // null when making a new passkey
+}
+
+async function findPasskeys(match: (service: any) => boolean): Promise<PasskeyChoice[]> {
+  const found: PasskeyChoice[] = [];
+  for (const name of await window.musikeyStore.listUsers()) {
+    for (const service of await window.musikeyStore.getServices(name)) {
+      if (service.kind === 'passkey' && match(service)) found.push({ name, service });
+    }
+  }
+  return found;
+}
+
+async function onPasskeyRequest(requestId: string, request: PasskeyRequest): Promise<void> {
+  const creating = request.type === 'create';
+  // "native" hands the request back to the browser without bothering the user
+  const native = () => window.musikeyStore.answerPasskey(requestId, { outcome: 'native' });
+  if (busy || anyDialogOpen()) return native();
+
+  const choices: PasskeyChoice[] = creating
+    ? (await window.musikeyStore.listUsers()).map(name => ({ name, service: null }))
+    : await findPasskeys(service => service.rpId === request.rpId
+      && (request.allow.length === 0 || request.allow.includes(service.credentialId)));
+  if (choices.length === 0 || busy || anyDialogOpen()) return native();
+
+  passkeyRequestId = requestId;
+  el('passkeyTitle').textContent = creating ? `Create a passkey for ${request.host}?` : `Sign in to ${request.host}?`;
+  el('passkeyMsg').textContent = creating
+    ? `You'll be able to sign in there as "${request.userName}" with MusiKey.`
+    : 'Only continue if you just asked to sign in there.';
+  el('passkeyKeyLabel').textContent = creating ? 'Save it in' : 'Sign in as';
+  const list = select('passkeyKey');
+  list.innerHTML = '';
+  choices.forEach((choice, i) => list.appendChild(
+    new Option(choice.service ? `${choice.service.userId} (key: ${choice.name})` : choice.name, String(i))));
+  const preferred = choices.findIndex(choice => choice.name === selectedKey());
+  if (preferred >= 0) list.value = String(preferred);
+  button('passkeyOk').textContent = creating ? 'Create passkey' : 'Sign in';
+  const pass = input('passkeyPass');
+  let lock: Lock = 'tune';
+  const showLock = async () => {
+    const { name } = choices[parseInt(list.value)];
+    const found = await lockOf(name);
+    if (name !== choices[parseInt(list.value)].name) return;
+    lock = found;
+    pass.value = '';
+    passkeyPad.clear();
+    setError('passkeyError', '');
+    show('passkeyTuneField', lock === 'tune');
+    show('passkeyPassField', lock === 'passphrase');
+  };
+  await showLock();
+  if (passkeyRequestId !== requestId) return; // the website stopped waiting
+  passkeyPad.setSound(false);
+  list.onchange = showLock;
+  button('passkeyOther').onclick = () => {
+    answerPasskey(requestId, { outcome: 'native' });
+    button('passkeyCancel').click();
+  };
+
+  window.musikeyStore.showForPasskey();
+  const secret = await runDialog<string | null>('passkeyDialog', 'passkeyOk', 'passkeyCancel', lock === 'tune' ? 'passkeyPad' : 'passkeyPass',
+    () => lock === 'tune'
+      ? readPad(passkeyPad, TUNE_LENGTH, message => setError('passkeyError', message))
+      : pass.value || undefined, null);
+  pass.value = '';
+  passkeyPad.clear();
+  if (!secret) return answerPasskey(requestId, { outcome: 'denied' });
+
+  const { name, service } = choices[parseInt(list.value)];
+  stopCooldown();
+  showTab('signin');
+  select('userList').value = name;
+  await updateSigninLock();
+  setBusy(true);
+  hideSong();
+  // The full sign-in, so wrong tries count, the key can lock, and any extra steps are asked for
+  const result = await tryAuthenticate(name, secret);
+  let done = result.show;
+  try {
+    if (!result.ok) {
+      answerPasskey(requestId, { outcome: 'denied' });
+    } else if (passkeyRequestId !== requestId) {
+      done = () => setStatus(`${request.host} stopped waiting, so nothing was sent to it.`, 'warn');
+    } else if (creating) {
+      done = await finishCreatingPasskey(requestId, request, name, secret);
+    } else {
+      const credential = await usePasskey(request, service, secret, config.scrambleIterations);
+      service.lastAuthAt = Date.now();
+      await window.musikeyStore.saveService(name, service);
+      await logServiceEvent(name, 'service_auth', request.rpId, service.credentialId, undefined, 'Passkey sign-in');
+      answerPasskey(requestId, { outcome: 'ok', credential });
+      done = () => setStatus(`Approved. ${request.host} is signing you in as "${service.userId}".`, 'ok');
+    }
+  } catch {
+    answerPasskey(requestId, { outcome: 'denied' });
+    done = () => setStatus(`The passkey for ${request.host} couldn't be used. Please try again.`, 'error');
+  }
+  setBusy(false);
+  await loadServices();
+  updateKeyTools();
+  done();
+}
+
+async function finishCreatingPasskey(requestId: string, request: PasskeyRequest, name: string, secret: string): Promise<() => void> {
+  const existing = await findPasskeys(service => service.rpId === request.rpId && request.exclude.includes(service.credentialId));
+  if (existing.length > 0) {
+    answerPasskey(requestId, { outcome: 'exists' });
+    return () => setStatus(`You already have a passkey for this account at ${request.host}, in "${existing[0].name}".`, 'warn');
+  }
+  // One passkey per account and key: a new one replaces the old
+  const previous = (await window.musikeyStore.getServices(name)).find((service: any) =>
+    service.kind === 'passkey' && service.rpId === request.rpId && service.userHandle === request.userHandle);
+  const { service, credential } = await createPasskey(request, secret, config.scrambleIterations, previous?.serviceId);
+  await window.musikeyStore.saveService(name, service);
+  await logServiceEvent(name, 'service_register', request.rpId, service.credentialId, undefined, 'Passkey created');
+  answerPasskey(requestId, { outcome: 'ok', credential });
+  return () => setStatus(`Your passkey for ${request.host} is saved in "${name}". Make a new backup so it's included.`, 'ok');
+}
+
+function onPasskeyCancelled(requestId: string): void {
+  if (passkeyRequestId !== requestId) return;
+  passkeyRequestId = null;
+  if (!el('passkeyDialog').hidden) button('passkeyCancel').click();
+  else if (!el('confirmDialog').hidden) button('confirmCancel').click();
 }
 
 // --- Start-up ---
@@ -1468,8 +1787,8 @@ function onDialogKeys(e: KeyboardEvent): void {
     button(open[1]).click();
     return;
   }
-  const items = Array.from(el(open[0]).querySelectorAll<HTMLElement>('button, input, textarea, summary'))
-    .filter(item => item.offsetParent !== null && !(item as HTMLButtonElement).disabled);
+  const items = Array.from(el(open[0]).querySelectorAll<HTMLElement>('button, input, select, textarea, summary'))
+    .filter(item => item.offsetParent !== null && item.tabIndex >= 0 && !(item as HTMLButtonElement).disabled);
   if (items.length === 0) return;
   const index = items.indexOf(document.activeElement as HTMLElement);
   if (e.shiftKey && index <= 0) {
@@ -1482,6 +1801,16 @@ function onDialogKeys(e: KeyboardEvent): void {
 }
 
 export async function initApp(): Promise<void> {
+  const makePad = (id: string, submitId: string) =>
+    new TunePad(el(id), { length: TUNE_LENGTH, sound: false, onSubmit: () => button(submitId).click() });
+  signinPad = makePad('signinPad', 'authBtn');
+  askPad = makePad('askPad', 'tuneOk');
+  passkeyPad = makePad('passkeyPad', 'passkeyOk');
+  initPads(() => {
+    const open = DIALOG_CANCEL.find(([id]) => !el(id).hidden);
+    return open ? el(open[0]) : null;
+  });
+
   for (const [value, label] of SCALE_CHOICES) {
     const isDefault = value === DEFAULT_CONFIG.preferredScale;
     select('scale').appendChild(new Option(label, String(value), isDefault, isDefault));
@@ -1494,30 +1823,33 @@ export async function initApp(): Promise<void> {
 
   el('signinForm').addEventListener('submit', e => { e.preventDefault(); doAuthenticate(); });
   el('createForm').addEventListener('submit', e => { e.preventDefault(); doEnroll(); });
-  input('passphrase').addEventListener('input', updatePassphraseRules);
-  input('passphrase2').addEventListener('input', updatePassphraseRules);
   document.querySelectorAll<HTMLButtonElement>('[data-reveal]').forEach(toggle => {
-    toggle.onclick = () => {
-      const reveal = toggle.textContent === 'Show';
-      for (const id of toggle.dataset.reveal!.split(' ')) input(id).type = reveal ? 'text' : 'password';
-      toggle.textContent = reveal ? 'Hide' : 'Show';
-    };
+    toggle.onclick = () => setReveal(toggle, toggle.textContent === 'Show');
   });
 
-  select('userList').onchange = () => {
+  select('userList').onchange = async () => {
     stopCooldown();
     setStatus('');
     hideSong();
-    loadServices();
+    await updateSigninLock();
+    focusSignin();
+    await loadServices();
   };
   button('playBtn').onclick = () => { if (player.isPlaying) stopPlayback(); else startPlayback(); };
   button('midiBtn').onclick = toggleMidiMode;
   button('midiRecordBtn').onclick = handleMidiRecord;
 
+  for (const type of ['keydown', 'keyup'] as const) {
+    input('signinPass').addEventListener(type, e => show('capsHint', e.getModifierState('CapsLock')));
+  }
+  input('signinPass').addEventListener('blur', () => show('capsHint', false));
+
+  button('backupNowBtn').onclick = doBackupAll;
   button('exportBtn').onclick = doExport;
   button('syncExportBtn').onclick = doBackupAll;
   button('importBtn').onclick = doRestore;
   button('auditBtn').onclick = showActivity;
+  button('switchBtn').onclick = doSwitchToTune;
   button('deleteBtn').onclick = doDelete;
   button('addServiceBtn').onclick = () => openServiceDialog();
   button('manualChallengeBtn').onclick = () => openChallengeDialog(null, null);
@@ -1532,12 +1864,20 @@ export async function initApp(): Promise<void> {
   window.musikeyStore.onProtocolChallenge(({ requestId, challenge }) => openChallengeDialog(challenge, requestId));
   window.musikeyStore.onProtocolRegister(({ requestId, request }) => openServiceDialog(request, requestId));
 
+  window.musikeyStore.onPasskeyConnect(({ requestId }) => onBrowserConnect(requestId));
+  window.musikeyStore.onPasskeyRequest(({ requestId, request }) => onPasskeyRequest(requestId, request));
+  window.musikeyStore.onPasskeyCancel(onPasskeyCancelled);
+
+  onEnter('passkeyPass', 'passkeyOk');
   onEnter('totpInput', 'totpSubmit');
+  onEnter('codeSetupInput', 'codeSetupOk');
   onEnter('askInput', 'askSubmit');
   document.addEventListener('keydown', onDialogKeys);
 
-  const users = await refreshUserList();
+  const users = await refreshUserList(localStorage.getItem(LAST_KEY) ?? undefined);
   showTab(users.length > 0 ? 'signin' : 'create');
+  if (users.length > 0) focusSignin();
+  else input('username').focus();
   if (localStorage.getItem(HELP_SEEN_KEY) !== '1') openHelp();
   animate();
 }

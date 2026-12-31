@@ -21,6 +21,8 @@ export interface ServiceRegistration {
   registeredAt: number;           // registration timestamp
   lastAuthAt: number | null;      // last authentication timestamp
   endpoint?: string;              // optional service endpoint URL
+  kind?: 'passkey';               // set for standard web passkeys
+  userHandle?: string;            // passkeys: the site's own ID for the account (base64url)
 }
 
 // --- Protocol Messages ---

@@ -4,13 +4,16 @@ import * as fs from 'fs';
 import * as nodeCrypto from 'crypto';
 import * as argon2 from 'argon2';
 import * as store from './store';
+import * as backup from './backup';
+import { setUpPasskeys } from './passkey-server';
 import { startProtocolServer, stopProtocolServer } from './protocol-server';
 
 let mainWindow: any = null;
+let approvedSavePath: string | null = null; // the last file the user picked in the save dialog
 
-// Mix the device pepper into the passphrase: HMAC-SHA256(pepper, passphrase) → input for KDF
-function pepperPassphrase(passphrase: string): Buffer {
-  const pepper = store.deriveDeviceKey('passphrase-pepper');
+// Mix the lock's pepper into the passphrase: HMAC-SHA256(pepper, passphrase) → input for KDF
+function pepperPassphrase(passphrase: string, saltB64: string): Buffer {
+  const pepper = store.pepperForSalt(saltB64);
   return nodeCrypto.createHmac('sha256', pepper).update(passphrase).digest();
 }
 
@@ -54,15 +57,25 @@ function createWindow(): void {
   });
 }
 
+// Opening MusiKey twice shows the window that's already open, so two copies never edit the same keys
+if (!app.requestSingleInstanceLock()) app.exit(0);
+app.on('second-instance', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.focus();
+});
+
 app.whenReady().then(() => {
   // Grant MIDI device access permission (required with sandbox: true)
   session.defaultSession.setPermissionRequestHandler(
     (_webContents: any, permission: string, callback: (granted: boolean) => void) => {
-      callback(permission === 'midi');
+      // Chromium asks for "midiSysex" even when a page only wants plain notes
+      callback(permission === 'midi' || permission === 'midiSysex');
     }
   );
 
   createWindow();
+  setUpPasskeys(() => mainWindow);
   if (mainWindow) startProtocolServer(mainWindow);
 
   app.on('activate', () => {
@@ -107,6 +120,14 @@ ipcMain.handle('store:importCredential', (_e: any, json: unknown) => {
   if (typeof json !== 'string' || json.length === 0) throw new Error('Invalid json');
   return store.importCredential(json);
 });
+ipcMain.handle('store:getDeviceId', () => store.getDeviceId());
+ipcMain.handle('backup:create', (_e: any, password: unknown) => backup.createBackup(assertString(password, 'password')));
+ipcMain.handle('backup:open', (_e: any, text: unknown, password: unknown) => {
+  if (typeof text !== 'string') throw new Error('Invalid backup');
+  return backup.openBackup(text, assertString(password, 'password'));
+});
+ipcMain.handle('backup:restore', () => backup.restoreOpened());
+ipcMain.handle('backup:forget', () => backup.forgetOpened());
 ipcMain.handle('store:getServices', (_e: any, userId: unknown) => store.getServicesByUserId(assertString(userId, 'userId')));
 ipcMain.handle('store:saveService', (_e: any, userId: unknown, service: unknown) => store.saveServiceRegistration(assertString(userId, 'userId'), assertObject(service, 'service')));
 ipcMain.handle('store:removeService', (_e: any, userId: unknown, serviceId: unknown) => store.removeServiceRegistration(assertString(userId, 'userId'), assertString(serviceId, 'serviceId')));
@@ -124,7 +145,7 @@ ipcMain.handle('crypto:cascadedKDF', async (_e: any, passphrase: unknown, saltB6
     throw new Error('Invalid iterations');
   }
   const salt = Buffer.from(saltB64, 'base64');
-  const peppered = pepperPassphrase(passphrase);
+  const peppered = pepperPassphrase(passphrase, saltB64);
 
   // Stage 1: PBKDF2-SHA256 (CPU-hard, 600k iterations) with peppered passphrase
   const pbkdf2Key = nodeCrypto.pbkdf2Sync(peppered, salt, pbkdf2Iterations, 32, 'sha256');
@@ -185,19 +206,19 @@ ipcMain.handle('dialog:showSave', async (_e: any, defaultName: string) => {
     filters: [{ name: 'MusiKey Credential', extensions: ['musikey'] }],
   });
   if (result.canceled || !result.filePath) return null;
+  approvedSavePath = path.resolve(result.filePath);
   return result.filePath;
 });
 
 ipcMain.handle('fs:writeFile', async (_e: any, filePath: string, data: string) => {
   try {
     if (typeof filePath !== 'string' || typeof data !== 'string') return false;
-    // Path traversal guard: only allow writes to paths the save dialog could produce
-    // Reject paths containing null bytes, and resolve to catch ../
+    // Only write to the exact file the user just picked, and only once
     const resolved = path.resolve(filePath);
-    if (resolved.includes('\0')) return false;
+    if (resolved !== approvedSavePath) return false;
+    approvedSavePath = null;
     // Block writes inside the app installation directory
-    const appDir = path.dirname(app.getAppPath());
-    if (resolved.startsWith(appDir)) return false;
+    if (resolved.startsWith(app.getAppPath() + path.sep)) return false;
     fs.writeFileSync(resolved, data, 'utf-8');
     return true;
   } catch {

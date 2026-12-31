@@ -73,7 +73,7 @@ export interface MusikeyScrambled {
 }
 
 export enum AuthLevel {
-  BASIC = 1,    // Passphrase + decrypt only
+  BASIC = 1,    // Tune (or passphrase) + decrypt only
   STANDARD = 2, // + musicality verification
   HIGH = 3,     // + fingerprint visual confirmation
 }
@@ -103,6 +103,7 @@ export interface MusikeyCredential {
   locked: boolean;
   version: number;
   integrityHash: string;
+  lock?: 'tune'; // what opens it; keys made before tunes have no value and use a passphrase
   keyVersion?: number;
   authLevel?: AuthLevel;
   mfa?: MFAConfig;

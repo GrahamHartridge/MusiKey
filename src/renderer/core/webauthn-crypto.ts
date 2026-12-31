@@ -313,6 +313,16 @@ export function encodeAttestationObject(
   );
 }
 
+/** { fmt: "none", attStmt: {}, authData }: what passkey managers send, as it identifies nobody. */
+export function encodeNoneAttestation(authData: Uint8Array): Uint8Array {
+  return cborConcat(
+    cborEncodeUint(5, 3),
+    cborEncodeText('fmt'), cborEncodeText('none'),
+    cborEncodeText('attStmt'), cborEncodeUint(5, 0),
+    cborEncodeText('authData'), cborEncodeBytes(authData),
+  );
+}
+
 // --- Challenge Generation ---
 
 export function generateChallenge(): ArrayBuffer {

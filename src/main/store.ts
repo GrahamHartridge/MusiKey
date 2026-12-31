@@ -40,8 +40,13 @@ function getDeviceSecret(): Buffer {
 }
 
 /** Separate 32-byte key for each purpose, all derived from the device secret. */
-export function deriveDeviceKey(purpose: 'store' | 'passphrase-pepper'): Buffer {
+export function deriveDeviceKey(purpose: 'store' | 'passphrase-pepper' | 'device-id'): Buffer {
   return nodeCrypto.createHmac('sha256', getDeviceSecret()).update(`musikey:${purpose}`).digest();
+}
+
+/** Marks quick copies with the computer they open on. Reveals nothing about the secret. */
+export function getDeviceId(): string {
+  return deriveDeviceKey('device-id').toString('hex').slice(0, 32);
 }
 
 function getMachineKey(): Buffer {
@@ -87,6 +92,13 @@ function computeHmac(credential: any): string {
 interface CredentialStore {
   version: number;
   credentials: Record<string, any>;
+  /** Peppers for locks made on another computer, by salt. New locks always use this computer's. */
+  saltPeppers?: Record<string, string>;
+}
+
+export interface PortableKeys {
+  credentials: any[];
+  peppers: Record<string, string>;
 }
 
 function readStore(): CredentialStore {
@@ -222,6 +234,7 @@ export function exportCredential(userId: string): string | null {
   const exportCred = { ...cred };
   delete exportCred._hmac;
   delete exportCred._selfDestruct;
+  exportCred.madeOn = getDeviceId();
   return JSON.stringify(exportCred, null, 2);
 }
 
@@ -248,11 +261,59 @@ export function importCredential(jsonString: string): boolean {
     cred.locked = false;
     delete cred._selfDestruct;
     delete cred._hmac;
+    delete cred.madeOn;
     saveCredential(cred);
     return true;
   } catch {
     return false;
   }
+}
+
+// --- Moving keys between computers ---
+
+/** Every salt in a credential that was used with the passphrase pepper. */
+function saltsOf(credential: any): string[] {
+  const services = Array.isArray(credential.services) ? credential.services : [];
+  return [
+    credential.scrambledSong?.salt,
+    credential.webauthn?.privateKeySalt,
+    ...services.map((service: any) => service?.privateKeySalt),
+  ].filter(salt => typeof salt === 'string');
+}
+
+/** The pepper a lock was made with: another computer's if it was restored from there, else our own. */
+export function pepperForSalt(salt: string): Buffer {
+  const foreign = readStore().saltPeppers;
+  if (foreign && Object.hasOwn(foreign, salt)) return Buffer.from(foreign[salt], 'base64');
+  return deriveDeviceKey('passphrase-pepper');
+}
+
+export function exportPortable(): PortableKeys {
+  const credentials = listUsers().map(name => JSON.parse(exportCredential(name)!));
+  const peppers: Record<string, string> = {};
+  for (const salt of credentials.flatMap(saltsOf)) peppers[salt] = pepperForSalt(salt).toString('base64');
+  return { credentials, peppers };
+}
+
+export function importPortable({ credentials, peppers }: PortableKeys): number {
+  const own = deriveDeviceKey('passphrase-pepper').toString('base64');
+  let restored = 0;
+  for (const credential of credentials) {
+    if (!importCredential(JSON.stringify(credential))) continue;
+    restored++;
+    // Kept even if the key is deleted later, so a quick copy made here can still be opened here
+    const store = readStore();
+    const foreign = store.saltPeppers ?? {};
+    for (const salt of saltsOf(credential)) {
+      const pepper = Object.hasOwn(peppers, salt) ? peppers[salt] : undefined;
+      if (typeof pepper !== 'string' || Buffer.from(pepper, 'base64').length !== 32) continue;
+      if (pepper === own) delete foreign[salt];
+      else foreign[salt] = pepper;
+    }
+    store.saltPeppers = foreign;
+    writeStore(store);
+  }
+  return restored;
 }
 
 // --- MusiKey Protocol Service Operations ---

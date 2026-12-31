@@ -3,6 +3,7 @@
 // Services POST challenges here; MusiKey signs them after user approval
 
 import * as http from 'http';
+import { handlePasskey } from './passkey-server';
 
 const PORT = 9817;
 const MAX_BODY_SIZE = 16 * 1024; // 16 KB
@@ -90,6 +91,9 @@ function generateRequestId(): string {
 async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const method = req.method || 'GET';
   const urlPath = (req.url || '/').split('?')[0];
+
+  // Has its own, stricter checks, and never answers web pages directly
+  if (urlPath.startsWith('/passkey/')) return handlePasskey(req, res, urlPath);
 
   // CORS preflight
   if (method === 'OPTIONS') {
