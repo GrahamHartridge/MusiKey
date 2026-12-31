@@ -2,6 +2,8 @@
   "name": "musikey",
   "version": "1.0.0",
   "description": "Musical entropy-based authentication system",
+  "license": "SEE LICENSE IN LICENSE",
+  "private": true,
   "main": "dist/main/main.js",
   "desktopName": "musikey.desktop",
   "scripts": {
