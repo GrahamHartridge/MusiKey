@@ -69,6 +69,12 @@ Firefox only keeps signed extensions, and this one isn't signed yet, so it has t
 
 Found a security problem? Please see [SECURITY.md](SECURITY.md).
 
+## Get in touch
+
+Questions, ideas, or interested in using MusiKey or developing it further? [Open an issue](https://github.com/GrahamHartridge/MusiKey/issues/new) and say hello. That includes companies, and anyone who would need different licensing.
+
+Issues are public, so please don't post your tune, recovery tune or anything private. For security problems, follow [SECURITY.md](SECURITY.md) instead.
+
 ## What's in this repository
 
 | Folder | Contents |
