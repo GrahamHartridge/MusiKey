@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MusiKey
+Comment=Sign in by playing a tune only you know
+Exec=/usr/bin/musikey
+Icon=musikey
+Terminal=false
+Categories=Utility;Security;
+StartupWMClass=musikey

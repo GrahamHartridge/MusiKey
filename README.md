@@ -20,6 +20,23 @@ Everything stays on your computer. There is no account and no server to sign up 
 
 ## Install on Linux
 
+Download the newest version from the [Releases page](https://github.com/GrahamHartridge/MusiKey/releases). MusiKey needs a 64-bit Intel or AMD computer.
+
+**Fedora:** download the `.rpm` file, then run this in the folder where you saved it:
+
+```sh
+sudo dnf install ./musikey-0.1.0-1.x86_64.rpm
+```
+
+Open MusiKey from your app menu. To remove it, run `sudo dnf remove musikey`.
+
+**Other Linux systems:** download the `.tar.gz` file, unpack it, and open `musikey` inside the folder. This has been tried on Debian. Ubuntu 24.04 and later may block apps that are run this way.
+
+Your keys are kept in `~/.config/musikey`, and removing MusiKey doesn't delete them. MusiKey isn't set up for Windows or macOS yet.
+
+<details>
+<summary>Build it yourself</summary>
+
 You need [Git](https://git-scm.com) and [Node.js](https://nodejs.org).
 
 ```sh
@@ -30,16 +47,16 @@ node node_modules/electron/install.js
 scripts/install-linux.sh
 ```
 
-This adds MusiKey to your app menu, without needing administrator rights. To remove it, run `scripts/install-linux.sh --uninstall`. Your keys are kept in `~/.config/musikey`.
+This adds MusiKey to your app menu, without needing administrator rights. To remove it, run `scripts/install-linux.sh --uninstall`.
 
-MusiKey has only been tested on Fedora Linux. It isn't set up for Windows or macOS yet.
+</details>
 
 ### Firefox extension
 
 Firefox only keeps signed extensions, and this one isn't signed yet, so it has to be added again each time Firefox restarts:
 
 1. Open `about:debugging#/runtime/this-firefox`.
-2. Choose **Load Temporary Add-on** and pick `browser-extension/manifest.json`.
+2. Choose **Load Temporary Add-on** and pick the `musikey-firefox-extension` file from the Releases page.
 3. With MusiKey open, click the extension and choose **Connect**.
 
 ## How it protects your key
@@ -59,6 +76,7 @@ Found a security problem? Please see [SECURITY.md](SECURITY.md).
 | `src` | The desktop app (Electron and TypeScript) |
 | `browser-extension` | The Firefox extension for passkeys |
 | `integrations` | Earlier experiments: libraries, a command-line tool and example servers. Not updated for tunes. |
+| `packaging`, `scripts` | Files for making releases and installing |
 | `dev-tests` | Test scripts used during development |
 
 ## License

@@ -1,6 +1,7 @@
 node_modules/
 dist/
 out/
+release/
 *.js.map
 __pycache__/
 # saved keys and backups

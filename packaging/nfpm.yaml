@@ -1,0 +1,47 @@
+# Filled in by scripts/make-release.sh
+name: musikey
+arch: amd64
+platform: linux
+version: ${VERSION}
+release: 1
+maintainer: Graham Hartridge
+description: |
+  Sign in by playing a tune only you know.
+  Experimental: not independently security reviewed.
+homepage: https://github.com/GrahamHartridge/MusiKey
+license: GPL-3.0-or-later
+contents:
+  - src: ${APP}
+    dst: /opt/MusiKey
+    type: tree
+  # Chromium's sandbox helper needs this on systems that limit user namespaces
+  - src: ${SANDBOX}
+    dst: /opt/MusiKey/chrome-sandbox
+    file_info: { mode: 04755 }
+  - src: packaging/musikey.sh
+    dst: /usr/bin/musikey
+    file_info: { mode: 0755 }
+  - src: packaging/musikey.desktop
+    dst: /usr/share/applications/musikey.desktop
+    file_info: { mode: 0644 }
+  - src: packaging/io.github.GrahamHartridge.MusiKey.metainfo.xml
+    dst: /usr/share/metainfo/io.github.GrahamHartridge.MusiKey.metainfo.xml
+    file_info: { mode: 0644 }
+  - src: assets/icon.png
+    dst: /usr/share/icons/hicolor/256x256/apps/musikey.png
+    file_info: { mode: 0644 }
+overrides:
+  rpm:
+    depends:
+      - libgtk-3.so.0()(64bit)
+      - libnss3.so()(64bit)
+      - libgbm.so.1()(64bit)
+      - libasound.so.2()(64bit)
+      - libatspi.so.0()(64bit)
+      - libcups.so.2()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - libXcomposite.so.1()(64bit)
+      - libXdamage.so.1()(64bit)
+      - libXrandr.so.2()(64bit)
+      - libXfixes.so.3()(64bit)
+      - libXext.so.6()(64bit)

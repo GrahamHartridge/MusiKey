@@ -1,6 +1,6 @@
 {
   "name": "musikey",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "Sign in by playing a tune only you know",
   "license": "GPL-3.0-or-later",
   "private": true,
